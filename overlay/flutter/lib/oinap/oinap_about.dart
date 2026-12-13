@@ -18,6 +18,7 @@ class OinapAbout extends StatelessWidget {
     this.oinapRelease = oinapVersion,
     this.details = const <String>[],
     this.license = '',
+    this.updatedTo = '',
   });
 
   /// The version the build reports (upstream's version string).
@@ -31,6 +32,9 @@ class OinapAbout extends StatelessWidget {
 
   /// The licence text of the build, as `mainGetLicense` returns it; empty for a stock build.
   final String license;
+
+  /// The version the self-update has just installed (empty if none): shown as `oinap.update.installed`.
+  final String updatedTo;
 
   static const String upstreamCopyright =
       'Copyright © Purslane Tech Pte. Ltd. (RustDesk), AGPL-3.0';
@@ -80,6 +84,9 @@ class OinapAbout extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               row(Text(version, style: text.bodyMedium)),
+              if (updatedTo.isNotEmpty)
+                row(Text(oinapText(OinapKeys.updateInstalled, [updatedTo]),
+                    style: text.bodyMedium)),
               for (final line in details)
                 row(Text(line, style: text.bodyMedium)),
             ],

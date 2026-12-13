@@ -37,6 +37,9 @@ pub mod station;
 /// `--oinap-apply` request (Task 5).
 pub mod apply;
 
+/// Self-update of the admin client from a signed manifest (Task 8).
+pub mod update;
+
 /// `--oinap-connect` request and the admin client's connect link (Task 7).
 pub mod connect;
 

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Oinap <dev@oinap.kz>
 Date: Sun, 13 Dec 2026 09:41:19 +0100
-Subject: [PATCH 1/8] hbb_common: validate CONNECT target host
+Subject: [PATCH 1/9] hbb_common: validate CONNECT target host
 
 http_connect wrote the target name verbatim into the CONNECT request line and
 Host header, so a name containing CR/LF could inject headers or a second

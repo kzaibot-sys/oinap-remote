@@ -1,0 +1,147 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Oinap <dev@oinap.kz>
+Date: Sun, 13 Dec 2026 17:01:11 +0100
+Subject: [PATCH 9/9] oinap: admin self-update from a signed manifest
+
+The admin client checks the Oinap release endpoint at start and every 6 hours, verifies the
+ed25519 signature over the manifest before reading it, downloads the installer to a .part file,
+checks the signed size and SHA-256, and runs msiexec /qn when no connection is open (on the last
+window closing or at the next start). Errors go to the log only. About shows oinap.update.installed
+after an update. Adds ed25519-dalek and sha2 to the lock file.
+
+diff --git a/Cargo.lock b/Cargo.lock
+index 7684c0b660d711775f9125cb8188179c858aee2a..e3bb694f829b071ecb0dbf50279f09f775f310d2 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -1882,6 +1882,7 @@ dependencies = [
+  "cfg-if 1.0.0",
+  "cpufeatures",
+  "curve25519-dalek-derive",
++ "digest",
+  "fiat-crypto",
+  "rustc_version",
+  "subtle",
+@@ -2458,6 +2459,27 @@ dependencies = [
+  "signature 1.6.4",
+ ]
+ 
++[[package]]
++name = "ed25519"
++version = "2.2.3"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "115531babc129696a58c64a4fef0a8bf9e9698629fb97e9e40767d235cfbcd53"
++dependencies = [
++ "signature 2.2.0",
++]
++
++[[package]]
++name = "ed25519-dalek"
++version = "2.2.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "70e796c081cee67dc755e1a36a0a172b897fab85fc3f6bc48307991f64e4eca9"
++dependencies = [
++ "curve25519-dalek",
++ "ed25519 2.2.3",
++ "sha2",
++ "subtle",
++]
++
+ [[package]]
+ name = "either"
+ version = "1.13.0"
+@@ -5648,7 +5670,9 @@ dependencies = [
+ name = "oinap"
+ version = "0.1.0"
+ dependencies = [
++ "ed25519-dalek",
+  "serde_json 1.0.118",
++ "sha2",
+  "winapi 0.3.9",
+ ]
+ 
+@@ -7890,7 +7914,7 @@ version = "0.2.7"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "e26be3acb6c2d9a7aac28482586a7856436af4cfe7100031d219de2d2ecb0028"
+ dependencies = [
+- "ed25519",
++ "ed25519 1.5.3",
+  "libc",
+  "libsodium-sys",
+  "serde 1.0.228",
+diff --git a/flutter/lib/common.dart b/flutter/lib/common.dart
+index 650892d3bb0682b73b2d9ccc8f2c7c9675f6098f..c5f0f954f043b1c822eb69d2f3115bf592ac13b7 100644
+--- a/flutter/lib/common.dart
++++ b/flutter/lib/common.dart
+@@ -2677,6 +2677,8 @@ Future<void> onActiveWindowChanged() async {
+       debugPrintStack(label: "$err");
+     } finally {
+       debugPrint("Start closing RustDesk...");
++      // Oinap Remote: a downloaded update is installed now that no window is open.
++      bind.mainOinapInstallPending();
+       await windowManager.setPreventClose(false);
+       await windowManager.close();
+       if (isMacOS) {
+diff --git a/flutter/lib/desktop/pages/desktop_setting_page.dart b/flutter/lib/desktop/pages/desktop_setting_page.dart
+index ae2460079c17588ae720a9324f1b619f84403423..2bc1128c8d55baf66ae9a289ae4d40ff892f20b5 100644
+--- a/flutter/lib/desktop/pages/desktop_setting_page.dart
++++ b/flutter/lib/desktop/pages/desktop_setting_page.dart
+@@ -2626,6 +2626,7 @@ class _AboutState extends State<_About> {
+               '${translate('ID')}: $myId',
+             ],
+             license: license,
++            updatedTo: bind.mainOinapUpdatedTo(),
+           ).marginOnly(left: _kContentHMargin, top: 8),
+         ]),
+       );
+diff --git a/src/core_main.rs b/src/core_main.rs
+index 7e075b238f31fc93961f44dc35b77dc0f8f1002d..8805fafca1f7af9225a6a1f5bbdab0d62356d7ba 100644
+--- a/src/core_main.rs
++++ b/src/core_main.rs
+@@ -162,6 +162,9 @@ pub fn core_main() -> Option<CoreMainAction> {
+     if _is_flutter_invoke_new_connection {
+         return core_main_invoke_new_connection(std::env::args()).map(CoreMainAction::StartUi);
+     }
++    // Oinap Remote admin: look for a signed update at start and every 6 hours (`src/oinap_update.rs`).
++    #[cfg(all(feature = "oinap-admin", feature = "flutter"))]
++    crate::oinap_update::start();
+     let click_setup = cfg!(windows) && args.is_empty() && crate::common::is_setup(&arg_exe);
+     if click_setup && !config::is_disable_installation() {
+         args.push("--install".to_owned());
+diff --git a/src/flutter_ffi.rs b/src/flutter_ffi.rs
+index ba52b9295e862f5b9b93d9ac696ddf3af1e9996d..8f31c266a9ef18adcd480b8635b99c4af0aa5298 100644
+--- a/src/flutter_ffi.rs
++++ b/src/flutter_ffi.rs
+@@ -1291,6 +1291,19 @@ pub fn main_oinap_prepare_connect(
+     SyncReturn(crate::oinap_connect::prepare(&id, &my_name, &label, &token))
+ }
+ 
++/// Oinap Remote: the version the self-update has just installed, empty if none.
++#[cfg(feature = "oinap")]
++pub fn main_oinap_updated_to() -> SyncReturn<String> {
++    SyncReturn(crate::oinap_update::updated_to())
++}
++
++/// Oinap Remote: installs a downloaded update when no connection is open (the last window closes).
++#[cfg(feature = "oinap")]
++pub fn main_oinap_install_pending() -> SyncReturn<bool> {
++    crate::oinap_update::install_on_exit();
++    SyncReturn(true)
++}
++
+ /// Oinap Remote: the label a trusted link gave the partner `id`, empty if none.
+ #[cfg(feature = "oinap")]
+ pub fn main_oinap_session_label(id: String) -> SyncReturn<String> {
+diff --git a/src/lib.rs b/src/lib.rs
+index 7c8abb0c20353c13008635b010ffa48a3fed5d55..864f8ca0fe3494d099dcbff56339fa4b6f25580f 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -50,6 +50,9 @@ mod oinap_cli;
+ // Oinap Remote admin: `--oinap-connect` (overlay `src/oinap_connect.rs`).
+ #[cfg(all(feature = "oinap", feature = "flutter"))]
+ mod oinap_connect;
++// Oinap Remote admin: self-update from a signed manifest (overlay `src/oinap_update.rs`).
++#[cfg(all(feature = "oinap", feature = "flutter"))]
++mod oinap_update;
+ #[cfg(not(target_os = "ios"))]
+ mod clipboard;
+ #[cfg(not(any(target_os = "android", target_os = "ios")))]
