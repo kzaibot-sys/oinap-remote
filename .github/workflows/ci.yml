@@ -33,7 +33,8 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             overlay/libs/oinap/target
-          key: cargo-${{ runner.os }}-${{ hashFiles('UPSTREAM', 'overlay/libs/oinap/Cargo.toml') }}
+            work/target
+          key: cargo-${{ runner.os }}-${{ hashFiles('UPSTREAM', 'overlay/libs/oinap/Cargo.toml', 'patches/*.patch') }}
           restore-keys: cargo-${{ runner.os }}-
 
       - name: Script syntax
@@ -49,6 +50,9 @@ jobs:
       - name: Series tooling fixtures (symlink, round trip, staged patch, conflict, overlay edit)
         run: scripts/test-series.sh
 
+      - name: Upstream host check fixtures (check-no-upstream-hosts.sh)
+        run: scripts/test-no-upstream-hosts.sh
+
       - name: Upstream toolchain versions
         run: python3 -I scripts/upstream-env.py work/.github/workflows/flutter-build.yml
 
@@ -62,6 +66,16 @@ jobs:
         env:
           OINAP_TEST_KEYS: "1"
         run: cargo test --manifest-path overlay/libs/oinap/Cargo.toml
+
+      - name: oinap crate inside the applied tree (cargo test -p oinap, station and admin)
+        run: |
+          cargo test --manifest-path work/Cargo.toml -p oinap --features station
+          cargo test --manifest-path work/Cargo.toml -p oinap
+
+      - name: hbb_common with the oinap feature compiles; CONNECT host validation test
+        run: |
+          cargo check --manifest-path work/Cargo.toml -p hbb_common --features oinap
+          cargo test --manifest-path work/Cargo.toml -p hbb_common --lib proxy::tests
 
       - name: oinap crate clippy
         run: cargo clippy --manifest-path overlay/libs/oinap/Cargo.toml --all-features --all-targets -- -D warnings

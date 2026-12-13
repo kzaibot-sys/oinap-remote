@@ -16,6 +16,10 @@ under AGPL-3.0, the same as upstream:
 - `overlay/` — new files copied into the upstream tree (the `oinap` crate in `libs/oinap`);
 - `scripts/` — tooling that builds the applied tree (`scripts/apply.sh`).
 
+What the series changes, in short: Oinap identity (`OinapRemote`, scheme `oinap-remote://`), the Oinap ID/relay
+server and key built in, fixed security options per flavor, no upstream update check and no connections to
+rustdesk.com, and a fix to the HTTP proxy `CONNECT` request (target host validated).
+
 Every release publishes the complete corresponding source as `oinap-remote-<version>-source.tar.gz` and as the
 branch `applied/<version>`.
 

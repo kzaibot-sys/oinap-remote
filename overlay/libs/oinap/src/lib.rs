@@ -22,6 +22,9 @@ pub const fn flavor() -> Flavor {
     }
 }
 
+/// Identity and built-in settings (Task 3).
+pub mod options;
+
 /// ID/relay server and API endpoints, generated from `branding/server.toml`.
 pub mod server {
     include!(concat!(env!("OUT_DIR"), "/server.rs"));

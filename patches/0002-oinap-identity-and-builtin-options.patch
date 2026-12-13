@@ -1,0 +1,382 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Oinap <dev@oinap.kz>
+Date: Sun, 13 Dec 2026 09:38:53 +0100
+Subject: [PATCH 2/3] oinap: identity and builtin options
+
+Under feature oinap:
+- APP_NAME/ORG from libs/oinap ("OinapRemote", "kz.oinap");
+- RENDEZVOUS_SERVERS = [ID_SERVER], RS_PUB_KEY = KEY from branding/server.toml;
+- get_uri_prefix() is the constant oinap-remote://, also for the Windows
+  URL protocol key (url_scheme());
+- load_custom_client/read_custom_client apply oinap::options::builtin(flavor)
+  to the OVERWRITE_*/BUILTIN/HARD settings maps instead of custom.txt;
+- upstream update check and auto-update return at once;
+- get_license_from_exe_name fails and --config is ignored, so renaming the
+  exe cannot redirect a build to another server or key;
+- no RustDesk Pro API server, no rustdesk.com literals in compiled code.
+
+diff --git a/libs/hbb_common/src/config.rs b/libs/hbb_common/src/config.rs
+index 3a84920da266c4b440802dae81521de89e9b690b..fcacbcc65176f13c71e54eecddc8339d94de5060 100644
+--- a/libs/hbb_common/src/config.rs
++++ b/libs/hbb_common/src/config.rs
+@@ -52,9 +52,19 @@ pub const COMPRESS_LEVEL: i32 = 3;
+ const SERIAL: i32 = 3;
+ const CONFIG_STORE_LOG_INTERVAL: Duration = Duration::from_secs(30);
+ 
++// Oinap Remote: identity from libs/oinap (internal name "OinapRemote", org "kz.oinap").
++#[cfg(not(feature = "oinap"))]
++const DEFAULT_APP_NAME: &str = "RustDesk";
++#[cfg(feature = "oinap")]
++const DEFAULT_APP_NAME: &str = oinap::options::APP_NAME;
++#[cfg(all(target_os = "macos", not(feature = "oinap")))]
++const DEFAULT_ORG: &str = "com.carriez";
++#[cfg(all(target_os = "macos", feature = "oinap"))]
++const DEFAULT_ORG: &str = oinap::options::ORG;
++
+ #[cfg(target_os = "macos")]
+ lazy_static::lazy_static! {
+-    pub static ref ORG: RwLock<String> = RwLock::new("com.carriez".to_owned());
++    pub static ref ORG: RwLock<String> = RwLock::new(DEFAULT_ORG.to_owned());
+ }
+ 
+ type Size = (i32, i32, i32, i32);
+@@ -68,7 +78,7 @@ lazy_static::lazy_static! {
+     static ref ONLINE: Mutex<HashMap<String, i64>> = Default::default();
+     pub static ref PROD_RENDEZVOUS_SERVER: RwLock<String> = RwLock::new("".to_owned());
+     pub static ref EXE_RENDEZVOUS_SERVER: RwLock<String> = Default::default();
+-    pub static ref APP_NAME: RwLock<String> = RwLock::new("RustDesk".to_owned());
++    pub static ref APP_NAME: RwLock<String> = RwLock::new(DEFAULT_APP_NAME.to_owned());
+     static ref KEY_PAIR: Mutex<Option<KeyPair>> = Default::default();
+     static ref USER_DEFAULT_CONFIG: RwLock<(UserDefaultConfig, Instant)> = RwLock::new((UserDefaultConfig::load(), Instant::now()));
+     pub static ref NEW_STORED_PEER_CONFIG: Mutex<HashSet<String>> = Default::default();
+@@ -96,8 +106,15 @@ lazy_static::lazy_static! {
+     pub static ref APP_HOME_DIR: RwLock<String> = Default::default();
+ }
+ 
++#[cfg(not(feature = "oinap"))]
+ pub const LINK_DOCS_HOME: &str = "https://rustdesk.com/docs/en/";
++#[cfg(not(feature = "oinap"))]
+ pub const LINK_DOCS_X11_REQUIRED: &str = "https://rustdesk.com/docs/en/manual/linux/#x11-required";
++// Oinap Remote: no links to rustdesk.com; documentation links point at the fork's source.
++#[cfg(feature = "oinap")]
++pub const LINK_DOCS_HOME: &str = oinap::options::SOURCE_URL;
++#[cfg(feature = "oinap")]
++pub const LINK_DOCS_X11_REQUIRED: &str = oinap::options::SOURCE_URL;
+ 
+ lazy_static::lazy_static! {
+     pub static ref HELPER_URL: HashMap<&'static str, &'static str> = HashMap::from([
+@@ -113,8 +130,15 @@ const CHARS: &[char] = &[
+     'm', 'n', 'p', 'q', 'r', 's', 't', 'u', 'v', 'w', 'x', 'y', 'z',
+ ];
+ 
++#[cfg(not(feature = "oinap"))]
+ pub const RENDEZVOUS_SERVERS: &[&str] = &["rs-ny.rustdesk.com"];
++#[cfg(not(feature = "oinap"))]
+ pub const RS_PUB_KEY: &str = "OeVuKk5nlHiXp+APNn0Y3pC1Iwpwn44JGqrQCsWqmBw=";
++// Oinap Remote: the ID server and its key from branding/server.toml, never rustdesk.com.
++#[cfg(feature = "oinap")]
++pub const RENDEZVOUS_SERVERS: &[&str] = &[oinap::server::ID_SERVER];
++#[cfg(feature = "oinap")]
++pub const RS_PUB_KEY: &str = oinap::server::KEY;
+ 
+ pub const RENDEZVOUS_PORT: i32 = 21116;
+ pub const RELAY_PORT: i32 = 21117;
+diff --git a/libs/hbb_common/src/lib.rs b/libs/hbb_common/src/lib.rs
+index 5039545354301cb2f5e4a34453e7e009948cbf92..2dcd3a219570a2c797b1243c708b3d8bd29f1636 100644
+--- a/libs/hbb_common/src/lib.rs
++++ b/libs/hbb_common/src/lib.rs
+@@ -508,7 +508,11 @@ pub const VER_TYPE_RUSTDESK_CLIENT: &str = "rustdesk-client";
+ pub const VER_TYPE_RUSTDESK_SERVER: &str = "rustdesk-server";
+ 
+ pub fn version_check_request(typ: String) -> (VersionCheckRequest, String) {
++    #[cfg(not(feature = "oinap"))]
+     const URL: &str = "https://api.rustdesk.com/version/latest";
++    // Oinap Remote: no upstream update check (callers return before using it).
++    #[cfg(feature = "oinap")]
++    const URL: &str = "";
+ 
+     use sysinfo::System;
+     let system = System::new();
+diff --git a/src/client.rs b/src/client.rs
+index f66099dc1b647d31ba5ccc57058a9532c15a71e7..1f9ecc4176d002107ddca2afe25b51951a5349dd 100644
+--- a/src/client.rs
++++ b/src/client.rs
+@@ -130,7 +130,14 @@ pub const SCRAP_OTHER_VERSION_OR_X11_REQUIRED: &str =
+ pub const SCRAP_XDP_PORTAL_UNAVAILABLE: &str =
+     "xdp-portal-unavailable";
+ pub const SCRAP_X11_REQUIRED: &str = "x11 expected";
++#[cfg(not(feature = "oinap"))]
+ pub const SCRAP_X11_REF_URL: &str = "https://rustdesk.com/docs/en/manual/linux/#x11-required";
++#[cfg(feature = "oinap")]
++pub const SCRAP_X11_REF_URL: &str = oinap::options::SOURCE_URL;
++#[cfg(not(feature = "oinap"))]
++const LOGIN_SCREEN_WAYLAND_DOC: &str = "https://rustdesk.com/docs/en/manual/linux/#login-screen";
++#[cfg(feature = "oinap")]
++const LOGIN_SCREEN_WAYLAND_DOC: &str = oinap::options::SOURCE_URL;
+ 
+ #[cfg(not(target_os = "linux"))]
+ pub const AUDIO_BUFFER_MS: usize = 3000;
+@@ -4501,7 +4508,7 @@ lazy_static::lazy_static! {
+             msgtype: "error",
+             title: "Login Error",
+             text: "Login screen using Wayland is not supported",
+-            link: "https://rustdesk.com/docs/en/manual/linux/#login-screen",
++            link: LOGIN_SCREEN_WAYLAND_DOC,
+             try_again: true,
+         }), (LOGIN_MSG_NO_PASSWORD_ACCESS, LoginErrorMsgBox{
+             msgtype: "wait-remote-accept-nook",
+diff --git a/src/common.rs b/src/common.rs
+index b017dd1181ed2a118ad798c00487650224bc7287..db1d2fb5dcb03c7eb102e6d64c23f0db7dbb797d 100644
+--- a/src/common.rs
++++ b/src/common.rs
+@@ -1067,7 +1067,8 @@ pub fn is_modifier(evt: &KeyEvent) -> bool {
+ }
+ 
+ pub fn check_software_update() {
+-    if is_custom_client() {
++    // Oinap Remote: the upstream updater is off; Oinap builds are updated by Oinap.
++    if cfg!(feature = "oinap") || is_custom_client() {
+         return;
+     }
+     let opt = LocalConfig::get_option(keys::OPTION_ENABLE_CHECK_UPDATE);
+@@ -1186,6 +1187,9 @@ fn process_software_update_check_response(bytes: Bytes) -> ResultType<()> {
+ // Because the url is always `https://api.rustdesk.com/version/latest`.
+ #[tokio::main(flavor = "current_thread")]
+ pub async fn do_check_software_update() -> hbb_common::ResultType<()> {
++    if cfg!(feature = "oinap") {
++        return Ok(());
++    }
+     let (request, url) =
+         hbb_common::version_check_request(hbb_common::VER_TYPE_RUSTDESK_CLIENT.to_string());
+     let proxy_conf = Config::get_socks();
+@@ -1243,6 +1247,10 @@ pub fn is_rustdesk() -> bool {
+ 
+ #[inline]
+ pub fn get_uri_prefix() -> String {
++    // Oinap Remote: a constant scheme, not derived from APP_NAME.
++    #[cfg(feature = "oinap")]
++    return oinap::options::uri_prefix().to_owned();
++    #[cfg(not(feature = "oinap"))]
+     format!("{}://", get_app_name().to_lowercase())
+ }
+ 
+@@ -1294,6 +1302,15 @@ pub fn get_api_server(api: String, custom: String) -> String {
+ }
+ 
+ fn get_api_server_(api: String, custom: String) -> String {
++    // Oinap Remote: no RustDesk Pro API (the open-source hbbs has none, and the Oinap API is not
++    // one). Empty is upstream's "no API server", as with `Config::no_register_device()`.
++    #[cfg(feature = "oinap")]
++    {
++        let _ = (api, custom);
++        return "".to_owned();
++    }
++    #[cfg(not(feature = "oinap"))]
++    {
+     #[cfg(windows)]
+     if let Ok(lic) = crate::platform::windows::get_license_from_exe_name() {
+         if !lic.api.is_empty() {
+@@ -1318,10 +1335,19 @@ fn get_api_server_(api: String, custom: String) -> String {
+         }
+     }
+     "https://admin.rustdesk.com".to_owned()
++    }
+ }
+ 
+ #[inline]
+ pub fn is_public(url: &str) -> bool {
++    // Oinap Remote: never a rustdesk.com server, and no rustdesk.com in the binary.
++    #[cfg(feature = "oinap")]
++    {
++        let _ = url;
++        return false;
++    }
++    #[cfg(not(feature = "oinap"))]
++    {
+     let parsed = url::Url::parse(url)
+         .ok()
+         .filter(|parsed| parsed.has_host())
+@@ -1331,6 +1357,7 @@ pub fn is_public(url: &str) -> bool {
+     };
+     let host = host.strip_suffix('.').unwrap_or(host);
+     host == "rustdesk.com" || host.ends_with(".rustdesk.com")
++    }
+ }
+ 
+ pub fn get_tcp_punch_enabled() -> bool {
+@@ -2515,6 +2542,43 @@ pub fn rustdesk_interval(i: Interval) -> ThrottledInterval {
+     ThrottledInterval::new(i)
+ }
+ 
++/// Oinap Remote: identity and fixed options from libs/oinap replace upstream's signed
++/// `custom.txt` (`load_custom_client`/`read_custom_client` below are not compiled in).
++/// Keys go to the map of their upstream group, so the UI and IPC cannot change them
++/// (`is_option_can_save`); `conn-type`/`disable-settings` go to `HARD_SETTINGS`.
++#[cfg(feature = "oinap")]
++fn apply_oinap_settings() {
++    use oinap::options;
++    *config::APP_NAME.write().unwrap() = options::app_name().to_owned();
++    for &(key, value) in options::builtin(oinap::flavor()) {
++        let group = |keys: &[&str]| keys.contains(&key);
++        let (k, v) = (key.to_owned(), value.to_owned());
++        if options::is_hard(key) {
++            config::HARD_SETTINGS.write().unwrap().insert(k, v);
++        } else if group(keys::KEYS_DISPLAY_SETTINGS) {
++            config::OVERWRITE_DISPLAY_SETTINGS.write().unwrap().insert(k, v);
++        } else if group(keys::KEYS_LOCAL_SETTINGS) {
++            config::OVERWRITE_LOCAL_SETTINGS.write().unwrap().insert(k, v);
++        } else if group(keys::KEYS_SETTINGS) {
++            config::OVERWRITE_SETTINGS.write().unwrap().insert(k, v);
++        } else if group(keys::KEYS_BUILDIN_SETTINGS) {
++            config::BUILTIN_SETTINGS.write().unwrap().insert(k, v);
++        } else {
++            // Like upstream's override settings: a key of no known group goes to every map.
++            config::OVERWRITE_DISPLAY_SETTINGS.write().unwrap().insert(k.clone(), v.clone());
++            config::OVERWRITE_LOCAL_SETTINGS.write().unwrap().insert(k.clone(), v.clone());
++            config::OVERWRITE_SETTINGS.write().unwrap().insert(k.clone(), v.clone());
++            config::BUILTIN_SETTINGS.write().unwrap().insert(k, v);
++        }
++    }
++}
++
++#[cfg(feature = "oinap")]
++pub fn load_custom_client() {
++    apply_oinap_settings();
++}
++
++#[cfg(not(feature = "oinap"))]
+ pub fn load_custom_client() {
+     #[cfg(debug_assertions)]
+     if let Ok(data) = std::fs::read_to_string("./custom.txt") {
+@@ -2537,6 +2601,7 @@ pub fn load_custom_client() {
+     }
+ }
+ 
++#[cfg(not(feature = "oinap"))]
+ fn read_custom_client_advanced_settings(
+     settings: serde_json::Value,
+     map_display_settings: &HashMap<String, &&str>,
+@@ -2613,6 +2678,12 @@ pub fn get_dst_align_rgba() -> usize {
+     1
+ }
+ 
++#[cfg(feature = "oinap")]
++pub fn read_custom_client(_config: &str) {
++    apply_oinap_settings();
++}
++
++#[cfg(not(feature = "oinap"))]
+ pub fn read_custom_client(config: &str) {
+     let Ok(data) = decode64(config) else {
+         log::error!("Failed to decode custom client config");
+diff --git a/src/core_main.rs b/src/core_main.rs
+index b919b52a498e5fb2b34bf04a27de7124bcd323b1..25d2085dec6ee6acfaf5023e2c1319cfee849ffe 100644
+--- a/src/core_main.rs
++++ b/src/core_main.rs
+@@ -497,6 +497,9 @@ pub fn core_main() -> Option<CoreMainAction> {
+                 }
+             }
+             return None;
++        } else if cfg!(feature = "oinap") && args[0] == "--config" {
++            // Oinap Remote: the server and key are built in and cannot be set from the command line.
++            return None;
+         } else if args[0] == "--config" {
+             if args.len() == 2 && !args[0].contains("host=") {
+                 if crate::platform::is_installed() && is_root() {
+diff --git a/src/platform/windows.rs b/src/platform/windows.rs
+index ade162932f51464023dece423e99e2e57acfbeea..0534806b99f615352246a6d82efb181b1cb4ab9e 100644
+--- a/src/platform/windows.rs
++++ b/src/platform/windows.rs
+@@ -1592,6 +1592,14 @@ fn resolve_firewall_rules(
+     "1"
+ }
+ 
++/// The URL protocol key under HKCR: Oinap's constant scheme, else upstream's lowercased app name.
++fn url_scheme() -> String {
++    #[cfg(feature = "oinap")]
++    return oinap::options::uri_scheme().to_owned();
++    #[cfg(not(feature = "oinap"))]
++    crate::get_app_name().to_lowercase()
++}
++
+ fn get_after_install(
+     exe: &str,
+     reg_value_start_menu_shortcuts: Option<String>,
+@@ -1600,6 +1608,7 @@ fn get_after_install(
+ ) -> String {
+     let app_name = crate::get_app_name();
+     let ext = app_name.to_lowercase();
++    let scheme = url_scheme();
+     // Resolve the saved choice before the reinstall script deletes its registry key.
+     let firewall_rules = resolve_firewall_rules(std::env::args_os().skip(1), || {
+         RegKey::predef(HKEY_CLASSES_ROOT)
+@@ -1647,12 +1656,12 @@ fn get_after_install(
+     reg add HKEY_CLASSES_ROOT\\.{ext}\\shell\\open /f
+     reg add HKEY_CLASSES_ROOT\\.{ext}\\shell\\open\\command /f
+     reg add HKEY_CLASSES_ROOT\\.{ext}\\shell\\open\\command /f /ve /t REG_SZ /d \"\\\"{nested_exe}\\\" --play \\\"%%1\\\"\"
+-    reg add HKEY_CLASSES_ROOT\\{ext} /f
+-    reg add HKEY_CLASSES_ROOT\\{ext} /f /v \"URL Protocol\" /t REG_SZ /d \"\"
+-    reg add HKEY_CLASSES_ROOT\\{ext}\\shell /f
+-    reg add HKEY_CLASSES_ROOT\\{ext}\\shell\\open /f
+-    reg add HKEY_CLASSES_ROOT\\{ext}\\shell\\open\\command /f
+-    reg add HKEY_CLASSES_ROOT\\{ext}\\shell\\open\\command /f /ve /t REG_SZ /d \"\\\"{nested_exe}\\\" \\\"%%1\\\"\"
++    reg add HKEY_CLASSES_ROOT\\{scheme} /f
++    reg add HKEY_CLASSES_ROOT\\{scheme} /f /v \"URL Protocol\" /t REG_SZ /d \"\"
++    reg add HKEY_CLASSES_ROOT\\{scheme}\\shell /f
++    reg add HKEY_CLASSES_ROOT\\{scheme}\\shell\\open /f
++    reg add HKEY_CLASSES_ROOT\\{scheme}\\shell\\open\\command /f
++    reg add HKEY_CLASSES_ROOT\\{scheme}\\shell\\open\\command /f /ve /t REG_SZ /d \"\\\"{nested_exe}\\\" \\\"%%1\\\"\"
+     reg add HKEY_CLASSES_ROOT\\.{ext} /f /v FIREWALLRULES /t REG_SZ /d \"{firewall_rules}\"
+     if not \"%errorlevel%\"==\"0\" echo WARNING: Failed to save FIREWALLRULES. Continuing installation; future upgrades may use the default. 1>&2
+     if \"{firewall_rules}\"==\"1\" (
+@@ -1881,6 +1890,7 @@ fn get_before_uninstall(kill_self: bool) -> ResultType<String> {
+     let (_, _, _, exe) = get_install_info();
+     let remove_service = service_control_command("remove", &exe, false)?;
+     let ext = app_name.to_lowercase();
++    let scheme = url_scheme();
+     let filter = if kill_self {
+         "".to_string()
+     } else {
+@@ -1893,7 +1903,7 @@ fn get_before_uninstall(kill_self: bool) -> ResultType<String> {
+     taskkill /F /IM {broker_exe}
+     taskkill /F /IM {app_name}.exe{filter}
+     reg delete HKEY_CLASSES_ROOT\\.{ext} /f
+-    reg delete HKEY_CLASSES_ROOT\\{ext} /f
++    reg delete HKEY_CLASSES_ROOT\\{scheme} /f
+     netsh advfirewall firewall delete rule name=\"{app_name} Service\"
+     ",
+         broker_exe = WIN_TOPMOST_INJECTED_PROCESS_EXE,
+@@ -2211,6 +2221,10 @@ pub fn prepare_custom_client_update() -> ResultType<bool> {
+ }
+ 
+ pub fn get_license_from_exe_name() -> ResultType<CustomServer> {
++    // Oinap Remote: the server and key are built in; renaming the exe must not change them.
++    if cfg!(feature = "oinap") {
++        bail!("server settings from the exe name are disabled in Oinap Remote");
++    }
+     let mut exe = std::env::current_exe()?.to_str().unwrap_or("").to_owned();
+     // if defined portable appname entry, replace original executable name with it.
+     if let Ok(portable_exe) = std::env::var(PORTABLE_APPNAME_RUNTIME_ENV_KEY) {
+diff --git a/src/updater.rs b/src/updater.rs
+index 53374392872e988f474ae71b15c852d7c3228c1b..0606e9c32421b9cc698d2eed3cc27fdb9c9d9b23 100644
+--- a/src/updater.rs
++++ b/src/updater.rs
+@@ -99,11 +99,18 @@ pub fn update_controlling_session_count(count: usize) {
+ 
+ #[allow(dead_code)]
+ pub fn start_auto_update() {
++    // Oinap Remote: no upstream updater.
++    if cfg!(feature = "oinap") {
++        return;
++    }
+     let _sender = TX_MSG.lock().unwrap();
+ }
+ 
+ #[allow(dead_code)]
+ pub fn manually_check_update() -> ResultType<()> {
++    if cfg!(feature = "oinap") {
++        return Ok(());
++    }
+     let sender = TX_MSG.lock().unwrap();
+     sender.send(UpdateMsg::CheckUpdate)?;
+     Ok(())

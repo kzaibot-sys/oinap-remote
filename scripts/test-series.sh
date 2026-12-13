@@ -27,6 +27,11 @@ mkdir -p "$FX"
 git -C "$FX" init -q
 gfx add -A
 gfx commit -q -m fixture
+# The fixtures exercise the tooling on an empty series (the dummy patch is 0001); the real series is
+# checked by check-series.sh.
+gfx rm -q --ignore-unmatch -- 'patches/*.patch'
+head -n1 "$FX/patches/series" > "$TMP/series" && cp "$TMP/series" "$FX/patches/series"
+gfx commit -q -am "fixture: empty series"
 
 # 1. Symlink and untracked file in overlay/.
 ln -s /etc/passwd "$FX/overlay/leak-link"

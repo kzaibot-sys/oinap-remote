@@ -18,7 +18,7 @@ ungoogled-chromium):
 | `patches/series`, `patches/*.patch` | our changes to upstream files, applied in order |
 | `overlay/` | new files copied over the tree (`libs/oinap` crate) |
 | `branding/` | server constants, trusted keys, brand assets (`LICENSE-ASSETS.md`) |
-| `scripts/` | `apply.sh`, `export-patches.sh`, `rebase.sh`, `check-series.sh`, `upstream-env.py` |
+| `scripts/` | `apply.sh`, `export-patches.sh`, `rebase.sh`, `check-series.sh`, `upstream-env.py`, `check-no-upstream-hosts.sh` |
 | `docs/` | `UPSTREAM.md` (workflow), `UPSTREAM-INVENTORY.md` (upstream code points the patches rely on) |
 
 ## Сборка исходников / Getting the source tree
@@ -27,7 +27,11 @@ ungoogled-chromium):
 scripts/apply.sh          # work/ = upstream tag + overlay + patches, branch `oinap`
 scripts/check-series.sh   # apply -> export -> the series must not change
 cargo test --manifest-path overlay/libs/oinap/Cargo.toml --all-features
+cargo test --manifest-path work/Cargo.toml -p oinap --features station   # the crate inside the applied tree
 ```
+
+Флейвор выбирается при сборке / Flavor at build time: `python build.py --flutter --oinap-flavor station|admin`
+(cargo feature `oinap-station`/`oinap-admin`, `--dart-define=OINAP_FLAVOR=…`).
 
 Сборка программ (Rust + Flutter, Windows) идёт в CI; версии тулчейнов берутся из upstream
 `.github/workflows/flutter-build.yml` скриптом `scripts/upstream-env.py`.

@@ -12,7 +12,7 @@
 | Что | Где | Следствие |
 |---|---|---|
 | `hbb_common` — git-подмодуль | `.gitmodules`, `libs/hbb_common` | `scripts/apply.sh` «вклеивает» подмодули в дерево отдельным коммитом `oinap: vendor upstream submodules` (до коммита overlay). Поэтому патчи серии могут менять файлы `libs/hbb_common/**`, а архив исходников содержит их. Закреплённый commit подмодуля записан в сообщении этого коммита. |
-| Workspace | `Cargo.toml:219-221`, `members = ["libs/scrap", "libs/hbb_common", "libs/base", …]` | `libs/oinap` (overlay) пока **не** член workspace: собирать его внутри `work/` нельзя, пока патч Task 3 не добавит его в `members` и в `[dependencies]` с фичами `oinap`, `oinap-station`, `oinap-admin`. В CI крейт тестируется из `overlay/libs/oinap`. |
+| Workspace | `Cargo.toml:219-221`, `members = ["libs/scrap", "libs/hbb_common", "libs/base", …]` | Патч `0001-oinap-cargo-features-and-crate` (Task 3) добавил `libs/oinap` в `members`, как необязательную зависимость приложения и `hbb_common` (фича `hbb_common/oinap`) и фичи `oinap`, `oinap-station`, `oinap-admin`; `Cargo.lock` обновлён в том же патче (`build.py` собирает с `--locked`). `cargo test -p oinap` работает внутри `work/`. |
 | Ключи опций | `libs/base/src/config/keys.rs` (основной модуль `keys`), часть — `libs/hbb_common/src/config.rs:2999+` (`pub mod keys`, «only the keys hbb_common itself references») | Имена опций берём оттуда (раздел 10). |
 | Версия | `Cargo.toml:3` `version = "1.5.5"`; `flutter-build.yml` `env.VERSION` | Task 3/9: `1.5.5-oinap.<n>`. |
 | Тулчейны CI | `.github/workflows/flutter-build.yml`, блок `env:` | `scripts/upstream-env.py` печатает: `RUST_VERSION=1.75`, `FLUTTER_VERSION=3.24.5`, `LLVM_VERSION=15.0.6`, `VCPKG_COMMIT_ID=9e593bb18ea69cc5095e012465dcd675a822ed0d`, `NDK_VERSION=r28c` и др. Значения с `${{ }}` (секреты upstream) пропускаются. |
@@ -30,6 +30,16 @@
 | Подмена сервера по имени exe | `src/platform/windows.rs:2213` `get_license_from_exe_name` | разбирает имя exe (`…host=…,key=…,api=…,relay=…`) | Вызывается в `get_key()` (`common.rs:2167`), `get_api_server_()` (`common.rs:1296`); то же разбирает `--config <строка>` (`core_main.rs:500-520`, `custom_server::get_custom_server_from_string`) и пишет `key`/`custom-rendezvous-server`/`api-server`/`relay-server`. Переименованием exe можно увести станцию на чужой сервер. |
 | API сервер | `src/common.rs:1296` `get_api_server_` | запасной `"https://admin.rustdesk.com"` (`common.rs:1320`) | |
 | Relay | `src/rendezvous_mediator.rs:1375` `get_relay_server` | опция `relay-server` → значение от hbbs → `increase_port(host, 1)` | С `id_server=…:21126` запасной relay = `…:21127`, совпадает с нашим hbbr. |
+
+**Сделано (Task 3, патч `0002-oinap-identity-and-builtin-options`), отличия от решения ниже:** `PROD_RENDEZVOUS_SERVER`
+не трогается (опция `custom-rendezvous-server` закреплена через `OVERWRITE_SETTINGS` и стоит раньше в порядке выбора);
+`get_api_server_` в сборках `oinap` возвращает пустую строку, а не `API_BASE`: у открытого hbbs нет API RustDesk Pro,
+а API Oinap им не является, иначе клиент слал бы ему heartbeat/sysinfo/аудит Pro; пустая строка у upstream означает
+«API нет» (как `no_register_device`). `get_license_from_exe_name` возвращает ошибку во **всех** сборках `oinap`
+(станция и админ), `--config <строка>` игнорируется. `APP_NAME`/`ORG` заданы статически (`DEFAULT_APP_NAME`) и ещё
+раз в `apply_oinap_settings()`, которую вызывают `load_custom_client`/`read_custom_client` вместо разбора
+`custom.txt`. Литералы `rustdesk.com` в Rust убраны под `cfg(feature = "oinap")`, кроме `src/lang/en.rs`
+(`doc_mac_permission`, `doc_fix_wayland`) — это переводы, Task 6; Dart — тоже Task 6.
 
 **Решение (Task 3):** патч заменяет `PROD_RENDEZVOUS_SERVER`/`RENDEZVOUS_SERVERS`/`RS_PUB_KEY` значениями
 `oinap::server::{ID_SERVER, KEY}`, задаёт опцию `relay-server` = `RELAY_SERVER`, `get_api_server_` → `API_BASE`,
@@ -236,4 +246,4 @@ Global Constraints.
 |---|---|---|
 | Ключ сервера hbbs | `branding/server.toml`: `key = "PENDING-TASK1"` | Task 1 (деплой hbbs/hbbr на paybot-prod) ещё не выполнен. Тест крейта проверяет только непустой `KEY`. **TODO Task 9:** джоб релиза должен отказывать при любом значении `PENDING-*`; сейчас такой проверки нет. |
 | Публичный ключ подписи `oinap-2026-1` | `branding/trusted-keys.json`: `"PENDING-PLAN07-TASK16"` | Ключ создаётся на сервере в плане 07 Task 16 (`oinap-secrets pubkey prod`). Ключ `test` уже настоящий; крейт принимает его только в `#[cfg(test)]` и при сборке с `OINAP_TEST_KEYS=1` (`oinap::trusted_keys`). **TODO Task 9:** релиз отказывает и при `PENDING-*` здесь. |
-| Имя приложения | `APP_NAME` | Решить в Task 3: `get_uri_prefix()` и `get_after_install()` выводят из него схему и ключи реестра, а комментарий `lang.rs` предполагает имя без пробелов. Предложение: `APP_NAME = "OinapRemote"` (каналы IPC, каталоги), отображаемое имя «Oinap Remote» отдельно, схема — константа. |
+| ~~Имя приложения~~ | `APP_NAME` | Решено в Task 3: `APP_NAME = "OinapRemote"`, отображаемое имя `"Oinap Remote"` (`oinap::options::DISPLAY_NAME`), схема `oinap-remote://` — константа (`get_uri_prefix()`, ключ URL Protocol в `get_after_install`/`get_before_uninstall` через `url_scheme()`; ключ `HKCR\.oinapremote` с параметрами установки остаётся от `APP_NAME`). Было: `get_uri_prefix()` и `get_after_install()` выводят из него схему и ключи реестра, а комментарий `lang.rs` предполагает имя без пробелов. Предложение: `APP_NAME = "OinapRemote"` (каналы IPC, каталоги), отображаемое имя «Oinap Remote» отдельно, схема — константа. |

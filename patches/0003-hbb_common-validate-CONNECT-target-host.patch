@@ -1,0 +1,90 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Oinap <dev@oinap.kz>
+Date: Sun, 13 Dec 2026 09:41:19 +0100
+Subject: [PATCH 3/3] hbb_common: validate CONNECT target host
+
+http_connect wrote the target name verbatim into the CONNECT request line and
+Host header, so a name containing CR/LF could inject headers or a second
+request. get_domain_and_port now refuses names with control characters,
+whitespace or % escapes, and names url::Host::parse rejects, with
+ProxyError::TargetParseError instead of sending. To report upstream.
+
+diff --git a/libs/hbb_common/src/proxy.rs b/libs/hbb_common/src/proxy.rs
+index a31ea6f10c681cf118edcda4536a9072ee37abfc..ed6f881516bdd02f50faaba48e31ab1d1efa79d9 100644
+--- a/libs/hbb_common/src/proxy.rs
++++ b/libs/hbb_common/src/proxy.rs
+@@ -675,10 +675,30 @@ fn get_domain_and_port<'a>(target_addr: &TargetAddr<'a>) -> Result<(String, u16)
+             Ok((format!("[{}]", addr.ip()), addr.port()))
+         }
+         tokio_socks::TargetAddr::Ip(addr) => Ok((addr.ip().to_string(), addr.port())),
+-        tokio_socks::TargetAddr::Domain(name, port) => Ok((name.to_string(), *port)),
++        tokio_socks::TargetAddr::Domain(name, port) => {
++            validate_connect_host(name)?;
++            Ok((name.to_string(), *port))
++        }
+     }
+ }
+ 
++/// A CONNECT target goes verbatim into the request line and the Host header, so a name with
++/// CR/LF could inject headers or a second request. Accept only a valid hostname or IP literal:
++/// no control characters, whitespace or `%` escapes, and `url::Host::parse` must accept it.
++fn validate_connect_host(host: &str) -> Result<(), ProxyError> {
++    let bad_char = host
++        .chars()
++        .any(|c| c.is_control() || c.is_whitespace() || c == '%');
++    if host.is_empty() || bad_char {
++        return Err(ProxyError::TargetParseError(format!(
++            "invalid CONNECT host {host:?}"
++        )));
++    }
++    url::Host::parse(host)
++        .map(|_| ())
++        .map_err(|e| ProxyError::TargetParseError(format!("invalid CONNECT host {host:?}: {e}")))
++}
++
+ async fn get_response<IO>(stream: &mut BufStream<IO>) -> Result<String, ProxyError>
+ where
+     IO: AsyncRead + AsyncWrite + Unpin,
+@@ -730,6 +750,42 @@ where
+ mod tests {
+     use super::ProxyScheme;
+ 
++    #[test]
++    fn connect_target_host_is_validated() {
++        use super::{get_domain_and_port, validate_connect_host};
++        use tokio_socks::TargetAddr;
++        for ok in [
++            "example.com",
++            "oinap-remote.threndy.io",
++            "127.0.0.1",
++            "[::1]",
++            "localhost",
++        ] {
++            assert!(validate_connect_host(ok).is_ok(), "{ok}");
++        }
++        for bad in [
++            "",
++            "evil.com\r\nX-Injected: 1",
++            "evil.com\nHost: other",
++            "evil com",
++            "evil.com\t",
++            "a\0b",
++            "evil%0d%0a.com",
++            "a/b",
++            "a@b",
++            "[::1",
++        ] {
++            assert!(validate_connect_host(bad).is_err(), "{bad:?}");
++        }
++        let injected = TargetAddr::Domain("a.com:80 HTTP/1.1\r\nX: y\r\n".into(), 443);
++        assert!(get_domain_and_port(&injected).is_err());
++        let fine = TargetAddr::Domain("a.com".into(), 443);
++        assert_eq!(
++            get_domain_and_port(&fine).unwrap(),
++            ("a.com".to_owned(), 443)
++        );
++    }
++
+     #[test]
+     fn http_url_parses_hosts_and_ports() {
+         for host in ["localhost", "127.0.0.1", "[::1]"] {
