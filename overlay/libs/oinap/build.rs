@@ -61,7 +61,8 @@ fn main() {
     println!("cargo:rerun-if-changed={}", path.display());
     let text =
         fs::read_to_string(&path).unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
-    let values = parse(&text);
+    let mut values = parse(&text);
+    apply_test_server(&mut values);
     let mut code = String::new();
     for name in REQUIRED {
         let value = values
@@ -86,6 +87,35 @@ fn main() {
         &dir.join("trusted-keys.json"),
         &out_dir.join("trusted_keys.rs"),
     );
+}
+
+/// CI only: `OINAP_TEST_SERVER=<host>` points the ID and relay server at a local `hbbs`/`hbbr`
+/// (ports 21126 and 21127) and `OINAP_TEST_SERVER_KEY` is that server's public key. Refused unless
+/// `GITHUB_ACTIONS=true`, so a release or a developer build can never carry it by accident.
+fn apply_test_server(values: &mut Vec<(String, String)>) {
+    println!("cargo:rerun-if-env-changed=OINAP_TEST_SERVER");
+    println!("cargo:rerun-if-env-changed=OINAP_TEST_SERVER_KEY");
+    let Some(host) = env::var("OINAP_TEST_SERVER").ok().filter(|h| !h.is_empty()) else {
+        return;
+    };
+    if env::var("GITHUB_ACTIONS").as_deref() != Ok("true") {
+        panic!("OINAP_TEST_SERVER is only for GitHub Actions builds");
+    }
+    if host.contains(|c: char| !(c.is_ascii_alphanumeric() || c == '.' || c == '-')) {
+        panic!("OINAP_TEST_SERVER must be a host name or an IPv4 address");
+    }
+    let key = env::var("OINAP_TEST_SERVER_KEY")
+        .ok()
+        .filter(|k| !k.is_empty())
+        .expect("OINAP_TEST_SERVER needs OINAP_TEST_SERVER_KEY");
+    for (name, value) in [
+        ("id_server", format!("{host}:21126")),
+        ("relay_server", format!("{host}:21127")),
+        ("key", key),
+    ] {
+        values.retain(|(n, _)| n != name);
+        values.push((name.to_string(), value));
+    }
 }
 
 /// `trusted-keys.json` is a flat object of `"keyId": "base64url key"` strings.

@@ -1,0 +1,58 @@
+name: vcpkg packages of the Windows build
+description: >-
+  Pins vcpkg to the commit of the upstream tag, restores the binary packages an earlier run saved, installs
+  the manifest (work/vcpkg.json) for x64-windows-static and saves what was built, also when a later step of
+  the job fails. A cache hit makes the install a few minutes; a miss is the 40 to 60 minute ffmpeg build.
+inputs:
+  commit:
+    description: VCPKG_COMMIT_ID of the upstream workflow for this tag.
+    required: true
+  save:
+    description: Save the binary packages at the end ("true" in one job only, the others restore).
+    default: "false"
+runs:
+  using: composite
+  steps:
+    - name: Pin vcpkg
+      uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2 # v11
+      with:
+        vcpkgDirectory: C:\vcpkg
+        vcpkgGitCommitId: ${{ inputs.commit }}
+        doNotCache: true
+
+    - name: Binary package cache
+      id: dir
+      shell: bash
+      run: |
+        dir="$(cygpath -m "$RUNNER_TEMP")/vcpkg-bincache"
+        mkdir -p "$dir"
+        echo "binary-sources=clear;files,$dir,readwrite" >> "$GITHUB_OUTPUT"
+
+    - name: Restore the binary packages
+      id: restore
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/vcpkg-bincache
+        key: vcpkg-bin-x64-windows-static-${{ hashFiles('work/vcpkg.json') }}-${{ inputs.commit }}
+        restore-keys: vcpkg-bin-x64-windows-static-
+
+    - name: Install the vcpkg dependencies
+      shell: bash
+      working-directory: work
+      env:
+        VCPKG_BINARY_SOURCES: ${{ steps.dir.outputs.binary-sources }}
+        VCPKG_DEFAULT_HOST_TRIPLET: x64-windows-static
+      run: |
+        if ! "$VCPKG_ROOT/vcpkg" install --triplet x64-windows-static --x-install-root="$VCPKG_ROOT/installed"; then
+          find "${VCPKG_ROOT}/buildtrees" -name "*.log" | while read -r f; do
+            echo "::group::$f"; tail -n 200 "$f"; echo "::endgroup::"
+          done
+          exit 1
+        fi
+
+    - name: Save the binary packages
+      if: ${{ always() && inputs.save == 'true' && steps.restore.outputs.cache-hit != 'true' }}
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/vcpkg-bincache
+        key: vcpkg-bin-x64-windows-static-${{ hashFiles('work/vcpkg.json') }}-${{ inputs.commit }}

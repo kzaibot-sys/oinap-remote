@@ -35,10 +35,10 @@ index a1ec98a485ba38cf32367d875cc03bff414b48b7..36def393f76464d4ad043945bf50e5e0
  # View Camera needs NSCameraUsageDescription or macOS kills the process at the
  # camera permission prompt; the Flutter bundle gets it via its own Info.plist.
 diff --git a/build.py b/build.py
-index 37ed434a218a5fd5537095103a906eedd41280de..b3120683c12f5d2e950de7cf8a384e18e34717e9 100755
+index 0a42e22c1b0f9c5b5e27dd5facf5b52e30e4d02b..7a9c953f90a45508913305239e373a7e0cd50ca4 100755
 --- a/build.py
 +++ b/build.py
-@@ -695,9 +695,9 @@ def build_flutter_deb(version, features):
+@@ -707,9 +707,9 @@ def build_flutter_deb(version, features):
      system2(
          'cp ../res/rustdesk.service tmpdeb/usr/share/rustdesk/files/systemd/')
      system2(
@@ -50,7 +50,7 @@ index 37ed434a218a5fd5537095103a906eedd41280de..b3120683c12f5d2e950de7cf8a384e18
      system2(
          'cp ../res/rustdesk.desktop tmpdeb/usr/share/applications/rustdesk.desktop')
      system2(
-@@ -789,9 +789,9 @@ def build_deb_from_folder(version, binary_folder):
+@@ -801,9 +801,9 @@ def build_deb_from_folder(version, binary_folder):
      system2(
          'cp ../res/rustdesk.service tmpdeb/usr/share/rustdesk/files/systemd/')
      system2(
@@ -62,7 +62,7 @@ index 37ed434a218a5fd5537095103a906eedd41280de..b3120683c12f5d2e950de7cf8a384e18
      system2(
          'cp ../res/rustdesk.desktop tmpdeb/usr/share/applications/rustdesk.desktop')
      system2(
-@@ -1076,9 +1076,9 @@ def main():
+@@ -1088,9 +1088,9 @@ def main():
                  system2(
                      'cp res/rustdesk.service tmpdeb/usr/share/rustdesk/files/systemd/')
                  system2(

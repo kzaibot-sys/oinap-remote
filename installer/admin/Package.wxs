@@ -1,0 +1,51 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <!-- Oinap Remote, admin flavor: per-user, no elevation, no signature. Files come from Files.g.wxs
+       (ComponentGroup AppFiles, written by scripts/package-admin.ps1 from the Flutter Release tree). -->
+  <Package Name="Oinap Remote"
+           Manufacturer="Oinap"
+           Version="$(ProductVersion)"
+           UpgradeCode="3b5c2f0e-8d3a-4f6b-9f61-6a4e0c1d7b52"
+           Scope="perUser"
+           InstallerVersion="500"
+           Compressed="yes"
+           Language="1033">
+    <SummaryInformation Description="Oinap Remote" Manufacturer="Oinap" />
+
+    <!-- Same ProductVersion in the first three fields (1.5.5.1 and 1.5.5.2): MSI ignores the fourth field when it
+         compares versions, so a same-version upgrade is allowed on purpose. -->
+    <MajorUpgrade AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="A newer version of Oinap Remote is already installed." />
+
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="ProgramsDir" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="Oinap Remote" />
+      </Directory>
+    </StandardDirectory>
+
+    <!-- Start menu shortcut "Oinap Remote". -->
+    <Component Id="StartMenuShortcut" Directory="ProgramMenuFolder" Guid="*">
+      <Shortcut Id="StartMenuLink" Name="Oinap Remote" Description="Oinap Remote"
+                Target="[INSTALLFOLDER]OinapRemote.exe" WorkingDirectory="INSTALLFOLDER" />
+      <RegistryValue Root="HKCU" Key="Software\Oinap\Remote" Name="StartMenuShortcut" Type="integer" Value="1" KeyPath="yes" />
+    </Component>
+
+    <!-- HKCU\Software\Classes\oinap-remote: the scheme links from the Oinap admin panel open the program. -->
+    <Component Id="UrlProtocol" Directory="INSTALLFOLDER" Guid="*">
+      <RegistryKey Root="HKCU" Key="Software\Classes\oinap-remote">
+        <RegistryValue Type="string" Value="URL:Oinap Remote" />
+        <RegistryValue Name="URL Protocol" Type="string" Value="" />
+        <RegistryKey Key="shell\open\command">
+          <RegistryValue Type="string" Value="&quot;[INSTALLFOLDER]OinapRemote.exe&quot; &quot;%1&quot;" KeyPath="yes" />
+        </RegistryKey>
+      </RegistryKey>
+    </Component>
+
+    <Feature Id="Main" Title="Oinap Remote" Level="1">
+      <ComponentGroupRef Id="AppFiles" />
+      <ComponentRef Id="StartMenuShortcut" />
+      <ComponentRef Id="UrlProtocol" />
+    </Feature>
+  </Package>
+</Wix>

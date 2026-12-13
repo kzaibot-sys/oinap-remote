@@ -77,7 +77,7 @@ index b517ee8f71a59e7dc91521d2510d0f93d6c48cad..a1ec98a485ba38cf32367d875cc03bff
  
  # Patch libxdo-sys to use a stub implementation that doesn't require libxdo
 diff --git a/build.py b/build.py
-index 96132345204824482d527e579cdecadfa8b5bcdd..37ed434a218a5fd5537095103a906eedd41280de 100755
+index 96132345204824482d527e579cdecadfa8b5bcdd..0a42e22c1b0f9c5b5e27dd5facf5b52e30e4d02b 100755
 --- a/build.py
 +++ b/build.py
 @@ -34,6 +34,8 @@ else:
@@ -111,7 +111,7 @@ index 96132345204824482d527e579cdecadfa8b5bcdd..37ed434a218a5fd5537095103a906eed
      # The backend is off at runtime until the user turns on allow-drm-capture, so every Linux
      # Flutter package carries it.
      if (args.flutter and not (windows or osx) and not args.no_drm
-@@ -658,12 +668,20 @@ def stage_libdrmtap_into_deb(so_path):
+@@ -658,12 +668,32 @@ def stage_libdrmtap_into_deb(so_path):
      system2(f'ln -sf "{so_basename}" tmpdeb/usr/lib/rustdesk/libdrmtap.so.0')
  
  
@@ -120,6 +120,18 @@ index 96132345204824482d527e579cdecadfa8b5bcdd..37ed434a218a5fd5537095103a906eed
 +    cmd = f'flutter build {target} --release'
 +    if oinap_flavor:
 +        cmd += f' --dart-define=OINAP_FLAVOR={oinap_flavor}'
++    # OINAP_VERSION (`<upstream>-oinap.<n>`) is the one version of the build: cargo reads it from the
++    # environment (libs/oinap update.rs), Dart gets it as a define (About link to applied/<version>),
++    # and the Windows file version is <major>.<minor>.<patch>.<n>.
++    oinap_version = os.environ.get('OINAP_VERSION')
++    if oinap_version:
++        m = re.fullmatch(r'(\d+\.\d+\.\d+)-oinap\.(\d+)', oinap_version)
++        if not m:
++            print(f'OINAP_VERSION must look like 1.5.5-oinap.1, got {oinap_version}')
++            exit(-1)
++        cmd += f' --dart-define=OINAP_VERSION={oinap_version}'
++        if target == 'windows':
++            cmd += f' --build-name={m.group(1)} --build-number={m.group(2)}'
 +    return cmd
 +
 +
@@ -133,7 +145,7 @@ index 96132345204824482d527e579cdecadfa8b5bcdd..37ed434a218a5fd5537095103a906eed
      system2('mkdir -p tmpdeb/usr/bin/')
      system2('mkdir -p tmpdeb/usr/share/rustdesk')
      system2('mkdir -p tmpdeb/usr/share/rustdesk/files/systemd/')
-@@ -842,7 +860,7 @@ def build_flutter_dmg(version, features):
+@@ -842,7 +872,7 @@ def build_flutter_dmg(version, features):
      # FLUTTER_XCODE_* env vars are forwarded to xcodebuild as build settings.
      mac_arch = 'arm64' if platform.machine().lower() in ('arm64', 'aarch64') else 'x86_64'
      system2(
@@ -142,7 +154,7 @@ index 96132345204824482d527e579cdecadfa8b5bcdd..37ed434a218a5fd5537095103a906eed
      system2('cp -rf ../target/release/service ./build/macos/Build/Products/Release/RustDesk.app/Contents/MacOS/')
      '''
      system2(
-@@ -857,7 +875,7 @@ def build_flutter_arch_manjaro(version, features):
+@@ -857,7 +887,7 @@ def build_flutter_arch_manjaro(version, features):
          system2(f'cargo build --locked --features {features} --lib --release')
      ffi_bindgen_function_refactor()
      os.chdir('flutter')
@@ -151,7 +163,7 @@ index 96132345204824482d527e579cdecadfa8b5bcdd..37ed434a218a5fd5537095103a906eed
      system2(f'strip {flutter_build_dir}/lib/librustdesk.so')
      # PKGBUILD installs the library from third_party/libdrmtap/build-pkg.
      if 'drm' in features.split(','):
-@@ -873,7 +891,7 @@ def build_flutter_windows(version, features, skip_portable_pack):
+@@ -873,7 +903,7 @@ def build_flutter_windows(version, features, skip_portable_pack):
              print("cargo build failed, please check rust source code.")
              exit(-1)
      os.chdir('flutter')
@@ -160,7 +172,7 @@ index 96132345204824482d527e579cdecadfa8b5bcdd..37ed434a218a5fd5537095103a906eed
      os.chdir('..')
      shutil.copy2('target/release/deps/dylib_virtual_display.dll',
                   flutter_build_dir_2)
-@@ -898,9 +916,10 @@ def build_flutter_windows(version, features, skip_portable_pack):
+@@ -898,9 +928,10 @@ def build_flutter_windows(version, features, skip_portable_pack):
  
  
  def main():

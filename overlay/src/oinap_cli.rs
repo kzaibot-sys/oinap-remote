@@ -230,7 +230,7 @@ pub(crate) fn status_json() -> String {
         &oinap::events::EventLog::station().health(),
     );
     oinap::status::to_json(&oinap::status::StatusReport {
-        version: crate::VERSION.to_owned(),
+        version: oinap::update::RUNNING_VERSION.to_owned(),
         id: Config::get_id(),
         registered: oinap::status::registered(
             config::get_online_state(),

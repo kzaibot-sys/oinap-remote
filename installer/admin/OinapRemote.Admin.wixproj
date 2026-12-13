@@ -1,0 +1,25 @@
+<Project Sdk="WixToolset.Sdk/5.0.2">
+  <!--
+    Per-user MSI of the admin flavor. Built by scripts/package-admin.ps1:
+      dotnet build installer/admin/OinapRemote.Admin.wixproj -c Release -o <out>
+        -p:ProductVersion=1.5.5.1 -p:SourceDir=<staging dir with OinapRemote.exe> -p:FilesWxs=<generated Files.g.wxs>
+    ICE validation is off: it needs the Windows Installer service and its per-user component rules
+    (ICE38/64/91) only warn about a design that is intended here.
+  -->
+  <PropertyGroup>
+    <OutputName>OinapRemote</OutputName>
+    <OutputType>Package</OutputType>
+    <Platform Condition="'$(Platform)' == ''">x64</Platform>
+    <SuppressValidation>true</SuppressValidation>
+    <ProductVersion Condition="'$(ProductVersion)' == ''">0.0.0.0</ProductVersion>
+    <SourceDir Condition="'$(SourceDir)' == ''">staging</SourceDir>
+    <FilesWxs Condition="'$(FilesWxs)' == ''">Files.g.wxs</FilesWxs>
+    <DefineConstants>ProductVersion=$(ProductVersion);SourceDir=$(SourceDir)</DefineConstants>
+    <InstallerPlatform>x64</InstallerPlatform>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Remove="**/*.wxs" />
+    <Compile Include="Package.wxs" />
+    <Compile Include="$(FilesWxs)" />
+  </ItemGroup>
+</Project>
