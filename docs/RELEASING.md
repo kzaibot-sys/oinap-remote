@@ -7,7 +7,7 @@
 
 ## Что собирает CI
 
-`.github/workflows/build-windows.yml`, раннер `windows-latest`:
+`.github/workflows/build-windows.yml`, раннер `windows-2022`:
 
 | Задача | Что делает |
 |---|---|
@@ -69,3 +69,7 @@ vcpkg: двоичные пакеты в `actions/cache` (ключ из `vcpkg.js
 каталог `C:\ProgramData\Oinap\remote` должен существовать с защищённым DACL, владелец `Administrators` или `SYSTEM`
 (иначе журнал отказывает во всех входах): `icacls <dir> /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F`
 и `icacls <dir> /setowner *S-1-5-32-544`. Если его нет, служба создаёт каталоги сама, с правильным владельцем и DACL.
+
+## Почему windows-2022, а не windows-latest
+
+У `windows-latest` (Windows Server 2025) в Git Bash нет `unzip`, и `subosito/flutter-action` молча не распаковывает Flutter. Upstream собирает на `windows-2022`; мы делаем так же, чтобы набор Visual Studio и vcpkg-кэш совпадали с его.

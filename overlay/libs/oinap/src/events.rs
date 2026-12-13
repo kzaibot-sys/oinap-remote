@@ -485,6 +485,9 @@ mod tests {
                     .unwrap();
                 assert!(out.status.success(), "icacls {args:?}: {out:?}");
             }
+            if let Ok(shown) = std::process::Command::new("icacls").arg(dir).output() {
+                eprintln!("{}", String::from_utf8_lossy(&shown.stdout));
+            }
         }
 
         pub(crate) fn path(&self) -> &Path {
