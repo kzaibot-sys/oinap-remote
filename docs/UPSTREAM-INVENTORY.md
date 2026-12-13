@@ -348,6 +348,9 @@ drop соединения) пишет `disconnected` (`:2898`), ошибка т�
   `DELETE_CHILD`, `WRITE_DAC`, `WRITE_OWNER`, `GENERIC_WRITE/ALL`, …) для кого-то ещё; NULL DACL и
   нераспознанные типы ACE — отказ. `Oinap`, созданный установщиком агента защищённым, проходит; созданный гостем —
   нет.
+- Отказ в доступе (`ERROR_ACCESS_DENIED`) к каталогу цепочки или к файлу журнала — тоже отказ места
+  (`journal_unreadable`), и при записи, и при проверке в `--oinap-status`: защищённое место всегда пускает SYSTEM,
+  значит его изменили.
 - `events.jsonl` открывается (`OPEN_ALWAYS`) с `FILE_FLAG_OPEN_REPARSE_POINT` и `DELETE`; по дескриптору: не
   каталог, не точка повторной обработки, `nNumberOfLinks == 1`. Пишется и при ротации переименовывается
   (`SetFileInformationByHandle(FileRenameInfo)`) только этот проверенный дескриптор.
@@ -355,7 +358,7 @@ drop соединения) пишет `disconnected` (`:2898`), ошибка т�
   (`oinap::events::recorded_tamper`; иначе гость убрал бы junction до опроса агентом). `--oinap-status` выводит его
   с `"tamperSource":"recorded"`, а также проверяет место заново при каждом вызове
   (без записи и создания: каталоги по цепочке, затем файл, если есть; отсутствующий каталог или файл — чисто) и
-  выводит отказ как `"tamper":"journal_owner|journal_foreign_write|journal_reparse_point|journal_hard_link|journal_not_a_directory|journal_not_a_file|journal_placement"`
+  выводит отказ как `"tamper":"journal_owner|journal_foreign_write|journal_reparse_point|journal_hard_link|journal_not_a_directory|journal_not_a_file|journal_placement|journal_unreadable"`
   с кодом выхода 6; агент шлёт событие `tamper`.
 
 ## 7. Проверка обновлений upstream

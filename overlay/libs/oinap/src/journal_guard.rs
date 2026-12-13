@@ -133,6 +133,9 @@ pub enum Refusal {
     Links,
     /// The journal directory is not below the trusted root, or is the root itself.
     Placement,
+    /// Access to a journal directory or the journal file was denied. The location the station
+    /// creates always lets SYSTEM in, so a denial means someone changed it.
+    Unreadable,
 }
 
 impl Refusal {
@@ -146,6 +149,7 @@ impl Refusal {
             Refusal::NotAFile => "journal_not_a_file",
             Refusal::Links => "journal_hard_link",
             Refusal::Placement => "journal_placement",
+            Refusal::Unreadable => "journal_unreadable",
         }
     }
 }
@@ -242,6 +246,12 @@ pub enum Health {
     Error(String),
 }
 
+/// Whether an error reading or opening the journal location is a [`Refusal::Unreadable`]: access
+/// denied (`ERROR_ACCESS_DENIED`, `EACCES`).
+pub fn denied_is_refusal(e: &std::io::Error) -> bool {
+    e.kind() == std::io::ErrorKind::PermissionDenied
+}
+
 /// The write-free check of the journal location: [`checked_chain`], [`check_dir`] on every
 /// directory that exists, then [`check_file`] on `file` if it exists. A missing directory ends the
 /// walk (nothing below it can exist). `dir_facts` and `file_facts` read without creating or
@@ -265,6 +275,7 @@ pub fn assess(
                 }
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Health::Clean,
+            Err(e) if denied_is_refusal(&e) => return Health::Tamper(Refusal::Unreadable),
             Err(e) => return Health::Error(format!("{}: {}", each.display(), e)),
         }
     }
@@ -274,6 +285,7 @@ pub fn assess(
             Err(refusal) => Health::Tamper(refusal),
         },
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Health::Clean,
+        Err(e) if denied_is_refusal(&e) => Health::Tamper(Refusal::Unreadable),
         Err(e) => Health::Error(format!("{}: {}", file.display(), e)),
     }
 }
@@ -558,22 +570,45 @@ mod tests {
 
     #[test]
     fn assess_an_io_error() {
-        let denied = || std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied");
+        let broken = || std::io::Error::other("device not ready");
         let root = Path::new("/pd");
         let dir = Path::new("/pd/Oinap/remote");
         let file = Path::new("/pd/Oinap/remote/events.jsonl");
-        match assess(root, dir, file, |_| Err(denied()), |_| Ok(good_file())) {
-            Health::Error(text) => assert!(text.contains("denied"), "{text}"),
+        match assess(root, dir, file, |_| Err(broken()), |_| Ok(good_file())) {
+            Health::Error(text) => assert!(text.contains("not ready"), "{text}"),
             other => panic!("{other:?}"),
         }
-        match assess(root, dir, file, |_| Ok(good_dir()), |_| Err(denied())) {
-            Health::Error(text) => assert!(text.contains("denied"), "{text}"),
+        match assess(root, dir, file, |_| Ok(good_dir()), |_| Err(broken())) {
+            Health::Error(text) => assert!(text.contains("not ready"), "{text}"),
             other => panic!("{other:?}"),
         }
         assert_eq!(
             assess(root, root, file, |_| Ok(good_dir()), |_| Ok(good_file())),
             Health::Tamper(Refusal::Placement)
         );
+    }
+
+    #[test]
+    fn access_denied_on_the_location_is_tamper() {
+        // A trusted location always lets SYSTEM in: denied can only mean someone changed it.
+        let denied = || std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied");
+        let root = Path::new("/pd");
+        let dir = Path::new("/pd/Oinap/remote");
+        let file = Path::new("/pd/Oinap/remote/events.jsonl");
+        assert_eq!(
+            assess(root, dir, file, |_| Err(denied()), |_| Ok(good_file())),
+            Health::Tamper(Refusal::Unreadable)
+        );
+        assert_eq!(
+            assess(root, dir, file, |_| Ok(good_dir()), |_| Err(denied())),
+            Health::Tamper(Refusal::Unreadable)
+        );
+        assert_eq!(Refusal::Unreadable.as_str(), "journal_unreadable");
+        assert!(denied_is_refusal(&denied()));
+        assert!(!denied_is_refusal(&std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "missing"
+        )));
     }
 
     #[test]
@@ -597,6 +632,7 @@ mod tests {
             Refusal::NotAFile,
             Refusal::Links,
             Refusal::Placement,
+            Refusal::Unreadable,
         ];
         let mut names: Vec<&str> = all.iter().map(|r| r.as_str()).collect();
         names.sort_unstable();

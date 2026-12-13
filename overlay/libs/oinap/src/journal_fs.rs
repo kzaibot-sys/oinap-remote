@@ -12,7 +12,7 @@
 //! non-directories, group/other write bits and extra hard links are refused; owners are not
 //! checked.
 
-use crate::journal_guard::{assess, check_dir, check_file, Health, Refusal};
+use crate::journal_guard::{assess, check_dir, check_file, denied_is_refusal, Health, Refusal};
 use std::{
     fs::File,
     io,
@@ -22,6 +22,16 @@ use std::{
 /// The `io::Error` for a refused location.
 pub fn refused(refusal: Refusal) -> io::Error {
     io::Error::new(io::ErrorKind::PermissionDenied, refusal)
+}
+
+/// Access denied on the location becomes [`Refusal::Unreadable`]; other errors, and refusals,
+/// are returned as they are.
+pub fn denied_is_tamper(e: io::Error) -> io::Error {
+    if refusal_of(&e).is_none() && denied_is_refusal(&e) {
+        refused(Refusal::Unreadable)
+    } else {
+        e
+    }
 }
 
 /// The refusal inside an error from this module, if it is one.

@@ -325,16 +325,16 @@ impl EventLog {
 
     fn append_locked(&self, line: &str) -> io::Result<()> {
         let chain = checked_chain(&self.root, &self.dir).map_err(journal_fs::refused)?;
-        journal_fs::prepare_dirs(&chain)?;
+        journal_fs::prepare_dirs(&chain).map_err(journal_fs::denied_is_tamper)?;
         let path = self.path();
-        let mut opened = journal_fs::open_journal(&path)?;
+        let mut opened = journal_fs::open_journal(&path).map_err(journal_fs::denied_is_tamper)?;
         if opened.len + line.len() as u64 > ROTATE_BYTES {
             // Only the handle just checked is renamed. Best effort: a reader holding the file
             // open can make the rename fail; the line is still written, and that is what the
             // connection waits for.
             if journal_fs::rotate(&opened, &path, &self.rotated_path()).is_ok() {
                 drop(opened);
-                opened = journal_fs::open_journal(&path)?;
+                opened = journal_fs::open_journal(&path).map_err(journal_fs::denied_is_tamper)?;
             }
         }
         opened.file.write_all(line.as_bytes())?;
@@ -695,9 +695,10 @@ mod tests {
             return;
         }
         let log = EventLog::new(dir.path());
-        assert!(log.append(&vector_connected()).is_err());
+        assert_refused(log.append(&vector_connected()), Refusal::Unreadable);
         assert!(Session::open(log.clone(), vector_connected()).is_err());
         assert!(!open_connections().iter().any(|e| e.conn_id == 7));
+        assert!(recorded_tamper().is_some());
     }
 
     #[cfg(unix)]
@@ -714,7 +715,20 @@ mod tests {
             );
             return;
         }
-        assert!(log.append(&vector_connected()).is_err());
+        assert_refused(log.append(&vector_connected()), Refusal::Unreadable);
+        assert_eq!(log.health(), Health::Clean);
+    }
+
+    #[test]
+    fn access_denied_while_writing_is_recorded_as_tamper() {
+        let denied = io::Error::new(io::ErrorKind::PermissionDenied, "denied");
+        let mapped = journal_fs::denied_is_tamper(denied);
+        assert_eq!(journal_fs::refusal_of(&mapped), Some(Refusal::Unreadable));
+        // Other errors and refusals pass through unchanged.
+        let other = journal_fs::denied_is_tamper(io::Error::other("full"));
+        assert_eq!(journal_fs::refusal_of(&other), None);
+        let links = journal_fs::denied_is_tamper(journal_fs::refused(Refusal::Links));
+        assert_eq!(journal_fs::refusal_of(&links), Some(Refusal::Links));
     }
 
     /// The error is a location refusal, and `--oinap-status` will report it.
