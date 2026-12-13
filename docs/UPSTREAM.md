@@ -26,6 +26,10 @@ scripts/check-series.sh     # серия воспроизводится (сра�
 git add patches && git commit
 ```
 
+Порядок серии: сначала исправления ошибок upstream (`hbb_common: …` и т. п., их потом отправляем в upstream,
+см. «Сообщить в upstream»), затем патчи `oinap: …`. Номера файлов (`0001-…`) — это позиция в серии, их назначает
+`export-patches.sh`; при вставке патча номера следующих сдвигаются, поэтому ссылайтесь на патч по теме коммита.
+
 Новые файлы кладутся в `overlay/`, а не в патч. Коммиты в `work/`, меняющие файлы overlay или `branding/`,
 `export-patches.sh` отклоняет: правьте их в `overlay/` и `branding/`.
 
@@ -66,4 +70,4 @@ UTF-16LE, без учёта регистра) и завершается с ко�
 
 | Патч | Что | Статус |
 |---|---|---|
-| `hbb_common: validate CONNECT target host` | `libs/hbb_common/src/proxy.rs`: `http_connect` вставлял имя цели в строку `CONNECT` и заголовок `Host` через `format!` без проверки. Имя с CR/LF давало внедрение заголовков или второго запроса в HTTP(S)-прокси (CRLF injection). Теперь `get_domain_and_port` отклоняет имя с управляющими символами, пробелами, `%` и всё, что не принимает `url::Host::parse` (`ProxyError::TargetParseError`). Тест `proxy::tests::connect_target_host_is_validated`. В наших сборках цель — встроенный сервер, поэтому риск низкий. | не отправлено |
+| `hbb_common: validate CONNECT target host` | `libs/hbb_common/src/proxy.rs`: `http_connect` вставлял имя цели в строку `CONNECT` и заголовок `Host` через `format!` без проверки. Имя с CR/LF давало внедрение заголовков или второго запроса в HTTP(S)-прокси (CRLF injection). Теперь `get_domain_and_port` отклоняет имя с управляющими символами, пробелами, `%` и всё, что не принимает `url::Host::parse` (`ProxyError::TargetParseError`); в запрос идёт нормализованная ASCII-форма `url::Host` (IDNA/punycode), сырой не-ASCII никогда. Первый патч серии. Тест `proxy::tests::connect_target_host_is_validated`. В наших сборках цель — встроенный сервер, поэтому риск низкий. | не отправлено |

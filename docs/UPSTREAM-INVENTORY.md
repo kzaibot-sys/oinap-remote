@@ -12,7 +12,7 @@
 | Что | Где | Следствие |
 |---|---|---|
 | `hbb_common` — git-подмодуль | `.gitmodules`, `libs/hbb_common` | `scripts/apply.sh` «вклеивает» подмодули в дерево отдельным коммитом `oinap: vendor upstream submodules` (до коммита overlay). Поэтому патчи серии могут менять файлы `libs/hbb_common/**`, а архив исходников содержит их. Закреплённый commit подмодуля записан в сообщении этого коммита. |
-| Workspace | `Cargo.toml:219-221`, `members = ["libs/scrap", "libs/hbb_common", "libs/base", …]` | Патч `0001-oinap-cargo-features-and-crate` (Task 3) добавил `libs/oinap` в `members`, как необязательную зависимость приложения и `hbb_common` (фича `hbb_common/oinap`) и фичи `oinap`, `oinap-station`, `oinap-admin`; `Cargo.lock` обновлён в том же патче (`build.py` собирает с `--locked`). `cargo test -p oinap` работает внутри `work/`. |
+| Workspace | `Cargo.toml:219-221`, `members = ["libs/scrap", "libs/hbb_common", "libs/base", …]` | Патч `oinap: cargo features and crate` (Task 3) добавил `libs/oinap` в `members`, как необязательную зависимость приложения и `hbb_common` (фича `hbb_common/oinap`) и фичи `oinap`, `oinap-station`, `oinap-admin`; `Cargo.lock` обновлён в том же патче (`build.py` собирает с `--locked`). `src/lib.rs` даёт `compile_error!`, если включена `oinap` без ровно одного флейвора. `cargo test -p oinap` работает внутри `work/`. |
 | Ключи опций | `libs/base/src/config/keys.rs` (основной модуль `keys`), часть — `libs/hbb_common/src/config.rs:2999+` (`pub mod keys`, «only the keys hbb_common itself references») | Имена опций берём оттуда (раздел 10). |
 | Версия | `Cargo.toml:3` `version = "1.5.5"`; `flutter-build.yml` `env.VERSION` | Task 3/9: `1.5.5-oinap.<n>`. |
 | Тулчейны CI | `.github/workflows/flutter-build.yml`, блок `env:` | `scripts/upstream-env.py` печатает: `RUST_VERSION=1.75`, `FLUTTER_VERSION=3.24.5`, `LLVM_VERSION=15.0.6`, `VCPKG_COMMIT_ID=9e593bb18ea69cc5095e012465dcd675a822ed0d`, `NDK_VERSION=r28c` и др. Значения с `${{ }}` (секреты upstream) пропускаются. |
@@ -31,7 +31,7 @@
 | API сервер | `src/common.rs:1296` `get_api_server_` | запасной `"https://admin.rustdesk.com"` (`common.rs:1320`) | |
 | Relay | `src/rendezvous_mediator.rs:1375` `get_relay_server` | опция `relay-server` → значение от hbbs → `increase_port(host, 1)` | С `id_server=…:21126` запасной relay = `…:21127`, совпадает с нашим hbbr. |
 
-**Сделано (Task 3, патч `0002-oinap-identity-and-builtin-options`), отличия от решения ниже:** `PROD_RENDEZVOUS_SERVER`
+**Сделано (Task 3, патч `oinap: identity and builtin options`), отличия от решения ниже:** `PROD_RENDEZVOUS_SERVER`
 не трогается (опция `custom-rendezvous-server` закреплена через `OVERWRITE_SETTINGS` и стоит раньше в порядке выбора);
 `get_api_server_` в сборках `oinap` возвращает пустую строку, а не `API_BASE`: у открытого hbbs нет API RustDesk Pro,
 а API Oinap им не является, иначе клиент слал бы ему heartbeat/sysinfo/аудит Pro; пустая строка у upstream означает
