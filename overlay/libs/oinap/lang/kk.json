@@ -1,5 +1,7 @@
 {
   "app_name": "Oinap Remote",
   "about_based_on": "RustDesk негізінде, AGPL-3.0",
-  "about_source_code": "Бастапқы код"
+  "about_source_code": "Бастапқы код",
+  "oinap.err.viewOnly": "Құпиясөз тек көруге арналған. Файлдар мен терминал қолжетімсіз",
+  "oinap.err.disabled": "Бұл мүмкіндік клуб компьютерінде өшірілген"
 }

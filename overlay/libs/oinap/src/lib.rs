@@ -25,6 +25,15 @@ pub const fn flavor() -> Flavor {
 /// Identity and built-in settings (Task 3).
 pub mod options;
 
+/// View and control passwords: what each lets a connection do (Task 4).
+pub mod grant;
+
+/// Who may change a station over IPC (Task 4).
+pub mod ipc_guard;
+
+/// Station process and install policy (Task 4).
+pub mod station;
+
 /// ID/relay server and API endpoints, generated from `branding/server.toml`.
 pub mod server {
     include!(concat!(env!("OUT_DIR"), "/server.rs"));

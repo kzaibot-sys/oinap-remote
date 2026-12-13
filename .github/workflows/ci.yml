@@ -72,10 +72,11 @@ jobs:
           cargo test --manifest-path work/Cargo.toml -p oinap --features station
           cargo test --manifest-path work/Cargo.toml -p oinap
 
-      - name: hbb_common with the oinap feature compiles; CONNECT host validation test
+      - name: hbb_common with the oinap feature compiles; CONNECT host validation and view password tests
         run: |
           cargo check --manifest-path work/Cargo.toml -p hbb_common --features oinap
           cargo test --manifest-path work/Cargo.toml -p hbb_common --lib proxy::tests
+          cargo test --manifest-path work/Cargo.toml -p hbb_common --features oinap --lib config::oinap_view_password_tests
 
       - name: oinap crate clippy
         run: cargo clippy --manifest-path overlay/libs/oinap/Cargo.toml --all-features --all-targets -- -D warnings

@@ -105,6 +105,45 @@
 Constraints (блокировка ввода, приватность, туннель, камера, запись, удалённая смена настроек — всегда `false`).
 `access-mode` и `control_permissions` от сервера в станции не учитываются.
 
+**Сделано (Task 4, патч `oinap: view and control passwords`, строки по `work/` после серии):**
+
+- Пароль просмотра: опция `oinap-view-password` в **локальном** конфиге службы (`LocalConfig`, не `Config2`:
+  его не возвращают ни `Data::Options`, ни `SyncConfig`), хранится как постоянный пароль: h1 с солью
+  `get_effective_permanent_password_salt()`, зашифрованный. `Config::set_oinap_view_password`,
+  `get_oinap_view_password_h1` (`libs/hbb_common/src/config.rs`, под `feature = "oinap"`, тесты
+  `config::oinap_view_password_tests`). Если соль сменится, вход по паролю просмотра перестанет проходить (отказ, не
+  обход), агент поставит пароли заново.
+- `connection.rs:2808` `oinap_validate_password`: `validate_password` (пароль управления) и h1 просмотра под тем же
+  условием `permanent_enabled() || allow_permanent_password` → `oinap::grant::tier_for_login`.
+- `connection.rs:2824` `oinap_conn_kind`: вид входа; терминал с `os_login.username` — это `--terminal-admin`.
+- `connection.rs:1974` → `:2846` `oinap_apply_grant` в начале `send_logon_response_and_keep_alive` (сюда приходят все
+  пути авторизации: пароль, клик в CM, недавняя сессия, switch sides, учётные данные Windows). Нет `Tier` → отказ
+  `oinap.err.disabled`; `Err(ViewOnly)` → `oinap.err.viewOnly`; иначе флаги соединения `&=` `Grant`. Для
+  `TerminalAdmin` токен терминала `SelfUser` (служба), проверка учётных данных Windows не выполняется.
+- `connection.rs:877` `SwitchPermission` из CM: `oinap::grant::switch_allowed` (понизить можно, поднять выше `Grant`
+  нельзя).
+- Проверки `Self::permission(...)` после входа дополнены `oinap_option_allowed` (`:2570`,
+  `oinap::grant::option_allowed`): принтер (`PrinterData`, `:1263`) и каналы туннеля (`:2558`).
+
+Сверка всех возможностей, которые upstream закрывает только `Self::permission` / `control_permissions`:
+
+| Возможность (опция) | Где upstream проверяет | Кто ограничивает на станции | view | control |
+|---|---|---|---|---|
+| клавиатура и мышь (`enable-keyboard`) | флаг `keyboard` (`:654`) | `Grant.keyboard`, `&=` при входе | нет | да |
+| буфер обмена (`enable-clipboard`) | флаг `clipboard` | `Grant.clipboard` | нет | да |
+| звук (`enable-audio`) | флаг `audio` | `Grant.audio` | нет | да |
+| файлы (`enable-file-transfer`) | при входе `:3168`, флаг `file` | `login_grant` (вид `FileTransfer`), `Grant.file` | отказ `viewOnly` | да |
+| перезагрузка (`enable-remote-restart`) | флаг `restart` | `Grant.restart` | нет | да |
+| запись (`enable-record-session`) | флаг `recording` | `Grant.recording` | нет | нет |
+| блокировка ввода (`enable-block-input`) | флаг `block_input` | `Grant.block_input` | нет | нет |
+| режим приватности (`enable-privacy-mode`) | флаг `privacy_mode` | `Grant.privacy_mode` | нет | нет |
+| терминал (`enable-terminal`) | при входе `:3189` | `login_grant`: `Terminal` → `disabled`, `TerminalAdmin` → `Grant.terminal` | отказ `viewOnly` | только админ |
+| камера (`enable-camera`) | при входе `:3180` | `login_grant` (`ViewCamera`) | отказ `disabled` | отказ `disabled` |
+| туннель (`enable-tunnel`) | при входе `:3210`, каналы `:2558` | `login_grant` (`PortForward`/`Rdp`), `option_allowed` | отказ | отказ |
+| удалённый принтер (`enable-remote-printer`) | `PrinterData` `:1263` | `Grant.remote_printer` через `option_allowed` | нет | нет |
+
+Таблица — тест `grant::tests::option_gate_decision_table`.
+
 ## 5. Сервер IPC службы: запись настроек
 
 | Точка | Файл:строка | Функция |
@@ -122,6 +161,31 @@ Constraints (блокировка ввода, приватность, тунне
 `disable-change-id`/`disable-change-permanent-password` (эти запреты остаются для UI и CLI). Коды выхода по
 Global Constraints.
 
+**Сделано (Task 4, патч `oinap: station hardening`, `src/ipc.rs`):** канал `""` по-прежнему даёт Everyone
+`CLIENT_ACCESS`, а upstream пускает любой клиент той же сессии с тем же exe. Поэтому на станции:
+
+- `ipc.rs:666`: при приёме канала клиент определяется один раз по токену процесса: `peer_pid()`
+  (`GetNamedPipeClientProcessId`, в `ipc/auth.rs` стал `pub(super)`) → `is_process_running_as_system` /
+  `is_elevated` → `oinap::ipc_guard::peer_from_token` (`System` / `Administrators` / `User`; не прочитали — `User`).
+  Ничему, что присылает клиент, не верим. Флейвор «админ» токен не читает.
+- `ipc.rs:680` → `:941` `oinap_ipc_allowed`: `:917` `oinap_ipc_request` раскладывает `Data` на `ConfigRead(name)`,
+  `ConfigWrite(name)`, `OptionsRead/Write`, `SocksWrite`, `Status` (то, что опрашивает CM: `OnlineStatus(None)`,
+  `NatType(None)`, `ClickTime`, `MouseMoveTime`, `ControlPermissionsRemoteModify(None)`, `VideoConnCount(None)`,
+  `FileTransferEnabledState(None)`), всё прочее `Other`. `oinap::ipc_guard::ipc_request_allowed`: `User` на станции
+  получает только `Status`, `OptionsRead` и чтение имён из `USER_READABLE_CONFIG`; не получает `temporary-password`,
+  `permanent-password-storage-and-salt` (сохранённый h1 сам по себе даёт вход), `salt`, `unlock-pin`; любая запись
+  (`id`, `salt`, `unlock-pin`, `permanent-password`, `temporary-password`, `oinap-view-password`), `Socks(Some)`,
+  `Options(Some)`, `SyncConfig`, `Close`, `ConfirmedKey` (закрытый ключ), `SwitchSidesRequest` (вход без пароля),
+  `TrustedDeviceManagement`, `InstallOption` и прочее отбрасываются. Канал не закрывается: CM при закрытии канала
+  завершается, а он — индикатор подключения для гостя.
+- `ipc.rs:1144`, `:1208`: `Config(("oinap-view-password", Some(pw)))` ставит пароль просмотра (ответ `Y`/`N`),
+  `Config(("oinap-view-password-set", None))` → `Y`/`N` (патч паролей).
+- `ipc.rs:1231`: `privacy-mode-impl-key` не переключает реализацию режима приватности, пока он закреплён выключенным
+  (раньше переключение шло до того, как `update_options` отбрасывает закреплённые ключи).
+- Не сделано, Task 5: запись пароля управления через IPC упирается в `disable-change-permanent-password=Y`
+  (`Config::set_permanent_password` сам отказывает). Для `--oinap-apply` нужен обход этого запрета только для
+  `System`/`Administrators` (теперь их отличает охранник).
+
 ## 6. Точки входа CLI (`src/core_main.rs`, `core_main()` на `:45`)
 
 | Аргумент | Строка | Что делает |
@@ -138,6 +202,14 @@ Global Constraints.
 
 **Решение (Task 4/8):** `--oinap-apply`, `--oinap-status`, `--oinap-close-all` добавляются в ту же цепочку `if`
 до ветки `--password`. `--update` в сборках `oinap` отключается (обновляет агент / самообновление «админ»).
+
+**Сделано (Task 4):** в начале `core_main` (`:50`) станция завершает процесс с кодом 0, если первый аргумент не из
+`oinap::station::LAUNCH_ARGS` (`--service`, `--server`, `--cm`, `--terminal-helper`, `--check-hwcodec-config`,
+`--service-control`, `--silent-install`, `--uninstall`, `--get-id`, `--version`) и не `--oinap-…`. Без аргументов,
+с `--password`, `--set-id`, `--option`, `--tray`, `--elevate`, ссылкой `oinap-remote://` окно не открывается. Установка
+(`platform/windows.rs`): `C:\Program Files\Oinap\remote`, без ярлыков (рабочий стол, «Пуск», автозапуск трея,
+ярлык удаления в папке), без схемы URI, без принтера, без драйвера виртуального дисплея
+(`is_virtual_display_supported() == false`), входящее правило брандмауэра с `remoteip=localsubnet`.
 
 ## 7. Проверка обновлений upstream
 

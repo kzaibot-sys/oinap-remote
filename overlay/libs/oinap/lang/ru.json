@@ -1,5 +1,7 @@
 {
   "app_name": "Oinap Remote",
   "about_based_on": "Основано на RustDesk, AGPL-3.0",
-  "about_source_code": "Исходный код"
+  "about_source_code": "Исходный код",
+  "oinap.err.viewOnly": "Пароль только для просмотра. Файлы и терминал недоступны",
+  "oinap.err.disabled": "Эта функция на ПК клуба выключена"
 }

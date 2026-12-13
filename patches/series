@@ -2,3 +2,5 @@
 0001-hbb_common-validate-CONNECT-target-host.patch
 0002-oinap-cargo-features-and-crate.patch
 0003-oinap-identity-and-builtin-options.patch
+0004-oinap-view-and-control-passwords.patch
+0005-oinap-station-hardening.patch

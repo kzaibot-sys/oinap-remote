@@ -1,5 +1,7 @@
 {
   "app_name": "Oinap Remote",
   "about_based_on": "Based on RustDesk, AGPL-3.0",
-  "about_source_code": "Source code"
+  "about_source_code": "Source code",
+  "oinap.err.viewOnly": "View-only password. Files and terminal are not available",
+  "oinap.err.disabled": "This feature is turned off on club PCs"
 }
