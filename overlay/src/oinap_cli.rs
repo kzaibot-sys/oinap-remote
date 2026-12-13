@@ -4,8 +4,9 @@
 //!   --oinap-close-all`, dispatched from `core_main` after the launch gate checked the exact
 //!   argument list and the token): [`run`] drives `oinap::cli` over the station's main IPC pipe
 //!   ([`PipeClient`]). Before anything is sent, the process serving the pipe must be LocalSystem
-//!   (`GetNamedPipeServerProcessId`, then that process's token user); otherwise the command exits
-//!   with `oinap::cli::EXIT_TAMPER` and sends nothing.
+//!   in session 0 (`GetNamedPipeServerProcessId`, then that process's token user, and
+//!   `GetNamedPipeServerSessionId`); otherwise the command exits with `oinap::cli::EXIT_TAMPER`
+//!   and sends nothing.
 //! - In the server process (the main IPC server, `ipc.rs` `oinap_agent_request`): [`status_json`]
 //!   and [`close_all_connections`].
 //!
@@ -29,10 +30,9 @@ use std::{
 
 /// Runs the agent command `args` is (exactly `--oinap-apply`, `--oinap-status` or
 /// `--oinap-close-all`); its exit code. `None`: not an agent command. Called on the station only.
-#[cfg_attr(not(feature = "oinap-station"), allow(dead_code))]
 pub fn run(args: &[String]) -> Option<i32> {
     let outcome = match oinap::station::launch_command(args)? {
-        Launch::OinapApply => oinap::cli::apply(std::io::stdin().lock(), PipeClient::connect),
+        Launch::OinapApply => oinap::cli::apply(std::io::stdin(), PipeClient::connect),
         Launch::OinapStatus => oinap::cli::status(PipeClient::connect),
         Launch::OinapCloseAll => oinap::cli::close_all(PipeClient::connect),
         _ => return None,
@@ -159,7 +159,9 @@ impl StationIpc for PipeClient {
         #[cfg(windows)]
         {
             let pid = self.conn.oinap_server_pid()?;
-            crate::platform::windows::is_process_running_as_system(pid).ok()
+            let system = crate::platform::windows::is_process_running_as_system(pid).ok();
+            let session = self.conn.oinap_server_session_id();
+            Some(oinap::cli::pipe_server_trusted(system, session))
         }
         #[cfg(not(windows))]
         {
@@ -222,6 +224,9 @@ pub(crate) fn status_json() -> String {
         .iter()
         .map(|c| c.conn_id)
         .collect();
+    // Checked afresh on every call, reading only (a few metadata reads on the IPC task).
+    let (journal_tamper, journal_error) =
+        oinap::status::journal_fields(&oinap::events::EventLog::station().health());
     oinap::status::to_json(&oinap::status::StatusReport {
         version: crate::VERSION.to_owned(),
         id: Config::get_id(),
@@ -231,7 +236,8 @@ pub(crate) fn status_json() -> String {
         ),
         connections: oinap::status::connections(&oinap::events::open_connections(), &authorised),
         view_password_set: Config::has_oinap_view_password(),
-        journal_tamper: oinap::events::journal_tamper().map(|r| r.as_str()),
+        journal_tamper,
+        journal_error,
     })
 }
 

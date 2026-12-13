@@ -12,7 +12,7 @@
 //! non-directories, group/other write bits and extra hard links are refused; owners are not
 //! checked.
 
-use crate::journal_guard::{check_dir, check_file, Refusal};
+use crate::journal_guard::{assess, check_dir, check_file, Health, Refusal};
 use std::{
     fs::File,
     io,
@@ -52,6 +52,11 @@ pub fn open_journal(path: &Path) -> io::Result<Opened> {
     let (facts, len) = imp::file_facts(&file, path)?;
     check_file(&facts).map_err(refused)?;
     Ok(Opened { file, len })
+}
+
+/// The write-free check `--oinap-status` runs: nothing is created, nothing followed.
+pub fn inspect(root: &Path, dir: &Path, file: &Path) -> Health {
+    assess(root, dir, file, imp::dir_facts, imp::file_facts_at)
 }
 
 /// Renames the checked journal `opened` to `to`, replacing `to`.
@@ -271,6 +276,20 @@ mod imp {
         })
     }
 
+    /// Attributes and link count of `path`, from a handle opened for attributes only, without
+    /// following a reparse point and without creating anything.
+    pub fn file_facts_at(path: &Path) -> io::Result<FileFacts> {
+        let file = OpenOptions::new()
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)?;
+        let info = handle_info(file.as_raw_handle() as HANDLE)?;
+        Ok(FileFacts {
+            attributes: info.dwFileAttributes,
+            links: info.nNumberOfLinks,
+        })
+    }
+
     /// The journal file opened for appending (created when missing), without following a reparse
     /// point. `DELETE` access so the same, checked handle can be renamed.
     pub fn open_append(path: &Path) -> io::Result<File> {
@@ -409,5 +428,21 @@ mod imp {
 
     pub fn rename_checked(_file: &File, from: &Path, to: &Path) -> io::Result<()> {
         fs::rename(from, to)
+    }
+
+    /// Attributes and link count of `path` itself (a symbolic link is not followed).
+    pub fn file_facts_at(path: &Path) -> io::Result<FileFacts> {
+        let meta = fs::symlink_metadata(path)?;
+        #[cfg(unix)]
+        let links = {
+            use std::os::unix::fs::MetadataExt;
+            u32::try_from(meta.nlink()).unwrap_or(u32::MAX)
+        };
+        #[cfg(not(unix))]
+        let links = 1;
+        Ok(FileFacts {
+            attributes: attributes(&meta),
+            links,
+        })
     }
 }

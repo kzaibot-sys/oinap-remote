@@ -101,7 +101,7 @@ index 906f42235943ccd0f1d72a172542c9429dbc1ad5..18c459f8dfe335492ead3946c68e65b0
      // linux uni (url) go here.
      #[cfg(all(target_os = "linux", feature = "flutter"))]
 diff --git a/src/ipc.rs b/src/ipc.rs
-index 472460d6788d8ef7853a1d84f90e4e50e6fd17d2..fa40309016ba73ca0455f48e1f58b3e470677e63 100644
+index 472460d6788d8ef7853a1d84f90e4e50e6fd17d2..fc7bb3ea5293ed457a9c5cfbdf174707cc8f8d46 100644
 --- a/src/ipc.rs
 +++ b/src/ipc.rs
 @@ -619,6 +619,36 @@ pub enum Data {
@@ -161,7 +161,7 @@ index 472460d6788d8ef7853a1d84f90e4e50e6fd17d2..fa40309016ba73ca0455f48e1f58b3e4
                                      // On Linux/macOS, the protected `_service` channel is used only for
                                      // syncing config between root service and the active user process.
                                      //
-@@ -936,6 +979,79 @@ fn oinap_ipc_request(data: &Data) -> oinap::ipc_guard::IpcRequest<'_> {
+@@ -936,6 +979,93 @@ fn oinap_ipc_request(data: &Data) -> oinap::ipc_guard::IpcRequest<'_> {
      }
  }
  
@@ -185,7 +185,9 @@ index 472460d6788d8ef7853a1d84f90e4e50e6fd17d2..fa40309016ba73ca0455f48e1f58b3e4
 +        return;
 +    }
 +    let reply = match request {
++        #[cfg(feature = "oinap-station")]
 +        OinapIpc::Status(None) => OinapIpc::Status(Some(crate::oinap_cli::status_json())),
++        #[cfg(feature = "oinap-station")]
 +        OinapIpc::CloseAll(None) => {
 +            OinapIpc::CloseAll(Some(crate::oinap_cli::close_all_connections()))
 +        }
@@ -223,9 +225,9 @@ index 472460d6788d8ef7853a1d84f90e4e50e6fd17d2..fa40309016ba73ca0455f48e1f58b3e4
 +    }
 +}
 +
-+/// Oinap Remote: the process serving this client pipe (`GetNamedPipeServerProcessId`), for the
-+/// station commands' check that LocalSystem serves the pipe before a secret goes out.
-+#[cfg(all(windows, feature = "oinap"))]
++/// Oinap Remote: the process and session serving this client pipe, for the station commands' check
++/// that LocalSystem in session 0 serves the pipe before a secret goes out.
++#[cfg(all(windows, feature = "oinap-station"))]
 +impl ConnectionTmpl<ConnClient> {
 +    pub(crate) fn oinap_server_pid(&self) -> Option<u32> {
 +        use std::os::windows::io::AsRawHandle;
@@ -236,27 +238,39 @@ index 472460d6788d8ef7853a1d84f90e4e50e6fd17d2..fa40309016ba73ca0455f48e1f58b3e4
 +                .is_ok();
 +        (ok && pid != 0).then_some(pid)
 +    }
++
++    /// The session of the process serving this client pipe (`GetNamedPipeServerSessionId`).
++    pub(crate) fn oinap_server_session_id(&self) -> Option<u32> {
++        use std::os::windows::io::AsRawHandle;
++        let pipe = windows::Win32::Foundation::HANDLE(self.inner.get_ref().as_raw_handle());
++        let mut session = u32::MAX;
++        let ok = unsafe {
++            windows::Win32::System::Pipes::GetNamedPipeServerSessionId(pipe, &mut session)
++        }
++        .is_ok();
++        ok.then_some(session)
++    }
 +}
 +
  /// Oinap Remote: whether the main IPC server handles `data` from `peer`; logs what it drops.
  #[cfg(feature = "oinap")]
  fn oinap_ipc_allowed(peer: oinap::ipc_guard::IpcPeer, postfix: &str, data: &Data) -> bool {
 diff --git a/src/lib.rs b/src/lib.rs
-index f6e48a1beb95ae3b77cd0ba33ae78fb8e3063bec..eaf4fa47f0d1d1b7b0bdfe5abe75bcfd7f20a8cd 100644
+index f6e48a1beb95ae3b77cd0ba33ae78fb8e3063bec..422b25177d0dbec47df1b1586aefafc9e1153126 100644
 --- a/src/lib.rs
 +++ b/src/lib.rs
 @@ -44,6 +44,9 @@ pub mod flutter_ffi;
  use common::*;
  mod auth_2fa;
  mod trusted_devices;
-+// Oinap Remote: the agent's station commands, both ends (overlay `src/oinap_cli.rs`).
-+#[cfg(feature = "oinap")]
++// Oinap Remote: the agent's station commands, both ends (overlay `src/oinap_cli.rs`). Station only.
++#[cfg(feature = "oinap-station")]
 +mod oinap_cli;
  #[cfg(not(target_os = "ios"))]
  mod clipboard;
  #[cfg(not(any(target_os = "android", target_os = "ios")))]
 diff --git a/src/server/connection.rs b/src/server/connection.rs
-index 85dbe8797e8336804630d526c535111abce30314..ffa4f94c745ed3f0f65ef0ba7a38e4e5286b85ef 100644
+index 85dbe8797e8336804630d526c535111abce30314..ab216066e8a1db940fbc9e3e4c6125b9b04b7236 100644
 --- a/src/server/connection.rs
 +++ b/src/server/connection.rs
 @@ -488,6 +488,10 @@ pub struct Connection<'a> {
@@ -306,7 +320,7 @@ index 85dbe8797e8336804630d526c535111abce30314..ffa4f94c745ed3f0f65ef0ba7a38e4e5
          self.authorized = true;
          self.unauthorized_id = None;
          // One-time means gone once it has let a peer in, not once that peer
-@@ -2827,6 +2846,63 @@ impl Connection<'_> {
+@@ -2827,6 +2846,72 @@ impl Connection<'_> {
          self.oinap_tier.is_some()
      }
  
@@ -317,20 +331,25 @@ index 85dbe8797e8336804630d526c535111abce30314..ffa4f94c745ed3f0f65ef0ba7a38e4e5
 +    async fn oinap_journal_connected(&mut self) -> bool {
 +        use oinap::events::{EventLog, Kind, Mode, RemoteEvent, Session};
 +        // A connection that logs in again ends its earlier line first.
-+        self.oinap_journal_disconnected();
++        self.oinap_journal_disconnected().await;
 +        let kind = Kind::from_conn_kind(self.oinap_conn_kind());
 +        let journal = EventLog::station();
 +        let result = match (self.oinap_tier, kind) {
-+            (Some(tier), Some(kind)) => Session::open(
-+                journal.clone(),
-+                RemoteEvent::connected(
++            (Some(tier), Some(kind)) => {
++                let connected = RemoteEvent::connected(
 +                    self.inner.id(),
 +                    &self.lr.my_id,
 +                    &self.lr.my_name,
 +                    Mode::from(tier),
 +                    kind,
-+                ),
-+            ),
++                );
++                // File I/O and `sync_data`: off the async runtime.
++                let log = journal.clone();
++                match tokio::task::spawn_blocking(move || Session::open(log, connected)).await {
++                    Ok(result) => result,
++                    Err(err) => Err(std::io::Error::other(err)),
++                }
++            }
 +            (tier, kind) => Err(std::io::Error::new(
 +                std::io::ErrorKind::InvalidInput,
 +                format!("no journal entry for tier={:?} kind={:?}", tier, kind),
@@ -356,13 +375,17 @@ index 85dbe8797e8336804630d526c535111abce30314..ffa4f94c745ed3f0f65ef0ba7a38e4e5
 +        }
 +    }
 +
-+    /// Oinap Remote: writes `disconnected` for this connection's journal line, if it has one. A
-+    /// failed write can only be logged here.
++    /// Oinap Remote: writes `disconnected` for this connection's journal line, if it has one, on a
++    /// blocking thread. A failed write can only be logged here.
 +    #[cfg(feature = "oinap")]
-+    fn oinap_journal_disconnected(&mut self) {
++    async fn oinap_journal_disconnected(&mut self) {
 +        if let Some(session) = self.oinap_session.take() {
-+            if let Err(err) = session.end() {
-+                log::error!("Connection journal: disconnected not written: {}", err);
++            match tokio::task::spawn_blocking(move || session.end()).await {
++                Ok(Ok(())) => {}
++                Ok(Err(err)) => {
++                    log::error!("Connection journal: disconnected not written: {}", err)
++                }
++                Err(err) => log::error!("Connection journal: disconnected writer failed: {}", err),
 +            }
 +        }
 +    }
@@ -370,12 +393,12 @@ index 85dbe8797e8336804630d526c535111abce30314..ffa4f94c745ed3f0f65ef0ba7a38e4e5
      /// Oinap Remote: what the login request asks for. A terminal that names an OS login is
      /// upstream's `--terminal-admin`.
      #[cfg(feature = "oinap")]
-@@ -5682,6 +5758,8 @@ impl Connection<'_> {
+@@ -5682,6 +5767,8 @@ impl Connection<'_> {
              return;
          }
          self.closed = true;
 +        #[cfg(feature = "oinap")]
-+        self.oinap_journal_disconnected();
++        self.oinap_journal_disconnected().await;
          #[cfg(windows)]
          self.privacy_preparation.take();
          // If voice A,B -> C, and A,B has voice call

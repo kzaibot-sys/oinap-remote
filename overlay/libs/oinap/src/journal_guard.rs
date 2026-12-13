@@ -15,8 +15,9 @@
 //!   passed is written to or renamed (rotation).
 //!
 //! A failed check is a [`Refusal`]: the append fails (the login is refused,
-//! `oinap.err.auditUnavailable`) and `--oinap-status` reports it as `"tamper"` (exit 6, the agent
-//! sends a `tamper` event).
+//! `oinap.err.auditUnavailable`). `--oinap-status` runs the same checks afresh without writing
+//! ([`assess`]) and reports a refusal as `"tamper"` (exit 6, the agent sends a `tamper` event) and
+//! an unreadable location as `"journalError"`.
 //!
 //! The Win32 side (reading owners, DACLs, attributes and link counts, creating directories) is in
 //! [`crate::journal_fs`] behind `cfg(windows)`; this module only decides.
@@ -230,6 +231,53 @@ pub fn checked_chain(root: &Path, dir: &Path) -> Result<Vec<PathBuf>, Refusal> {
     Ok(chain)
 }
 
+/// What `--oinap-status` reports about the journal's location, read fresh on every call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Health {
+    /// Nothing to refuse (a directory or the file not created yet counts as clean).
+    Clean,
+    /// The location would be refused: `"tamper"`.
+    Tamper(Refusal),
+    /// The facts could not be read: `"journalError"`.
+    Error(String),
+}
+
+/// The write-free check of the journal location: [`checked_chain`], [`check_dir`] on every
+/// directory that exists, then [`check_file`] on `file` if it exists. A missing directory ends the
+/// walk (nothing below it can exist). `dir_facts` and `file_facts` read without creating or
+/// following anything ([`crate::journal_fs::inspect`]).
+pub fn assess(
+    root: &Path,
+    dir: &Path,
+    file: &Path,
+    mut dir_facts: impl FnMut(&Path) -> std::io::Result<DirFacts>,
+    mut file_facts: impl FnMut(&Path) -> std::io::Result<FileFacts>,
+) -> Health {
+    let chain = match checked_chain(root, dir) {
+        Ok(chain) => chain,
+        Err(refusal) => return Health::Tamper(refusal),
+    };
+    for each in &chain {
+        match dir_facts(each) {
+            Ok(facts) => {
+                if let Err(refusal) = check_dir(&facts) {
+                    return Health::Tamper(refusal);
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Health::Clean,
+            Err(e) => return Health::Error(format!("{}: {}", each.display(), e)),
+        }
+    }
+    match file_facts(file) {
+        Ok(facts) => match check_file(&facts) {
+            Ok(()) => Health::Clean,
+            Err(refusal) => Health::Tamper(refusal),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Health::Clean,
+        Err(e) => Health::Error(format!("{}: {}", file.display(), e)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -424,6 +472,107 @@ mod tests {
         assert_eq!(
             checked_chain(root, Path::new("/pd/Oinap/../../etc")),
             Err(Refusal::Placement)
+        );
+    }
+
+    fn not_found() -> std::io::Error {
+        std::io::Error::new(std::io::ErrorKind::NotFound, "missing")
+    }
+
+    fn good_file() -> FileFacts {
+        FileFacts {
+            attributes: 0x20,
+            links: 1,
+        }
+    }
+
+    #[test]
+    fn assess_a_clean_location() {
+        let root = Path::new("/pd");
+        let dir = Path::new("/pd/Oinap/remote");
+        let file = Path::new("/pd/Oinap/remote/events.jsonl");
+        let mut seen = Vec::new();
+        let health = assess(
+            root,
+            dir,
+            file,
+            |d| {
+                seen.push(d.to_path_buf());
+                Ok(good_dir())
+            },
+            |_| Ok(good_file()),
+        );
+        assert_eq!(health, Health::Clean);
+        assert_eq!(
+            seen,
+            vec![
+                PathBuf::from("/pd/Oinap"),
+                PathBuf::from("/pd/Oinap/remote")
+            ]
+        );
+        // No journal yet, or no directory yet: nothing to refuse, nothing created.
+        assert_eq!(
+            assess(root, dir, file, |_| Ok(good_dir()), |_| Err(not_found())),
+            Health::Clean
+        );
+        assert_eq!(
+            assess(root, dir, file, |_| Err(not_found()), |_| unreachable!()),
+            Health::Clean
+        );
+    }
+
+    #[test]
+    fn assess_a_pre_created_foreign_owned_directory() {
+        let health = assess(
+            Path::new("/pd"),
+            Path::new("/pd/Oinap/remote"),
+            Path::new("/pd/Oinap/remote/events.jsonl"),
+            |d| {
+                let mut facts = good_dir();
+                if d.ends_with("remote") {
+                    facts.owner = Trustee::Other;
+                }
+                Ok(facts)
+            },
+            |_| Ok(good_file()),
+        );
+        assert_eq!(health, Health::Tamper(Refusal::Owner));
+    }
+
+    #[test]
+    fn assess_a_hard_linked_journal() {
+        let health = assess(
+            Path::new("/pd"),
+            Path::new("/pd/Oinap/remote"),
+            Path::new("/pd/Oinap/remote/events.jsonl"),
+            |_| Ok(good_dir()),
+            |_| {
+                Ok(FileFacts {
+                    links: 2,
+                    ..good_file()
+                })
+            },
+        );
+        assert_eq!(health, Health::Tamper(Refusal::Links));
+    }
+
+    #[test]
+    fn assess_an_io_error() {
+        let denied = || std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied");
+        let root = Path::new("/pd");
+        let dir = Path::new("/pd/Oinap/remote");
+        let file = Path::new("/pd/Oinap/remote/events.jsonl");
+        match assess(root, dir, file, |_| Err(denied()), |_| Ok(good_file())) {
+            Health::Error(text) => assert!(text.contains("denied"), "{text}"),
+            other => panic!("{other:?}"),
+        }
+        match assess(root, dir, file, |_| Ok(good_dir()), |_| Err(denied())) {
+            Health::Error(text) => assert!(text.contains("denied"), "{text}"),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(
+            assess(root, root, file, |_| Ok(good_dir()), |_| Ok(good_file())),
+            Health::Tamper(Refusal::Placement)
         );
     }
 

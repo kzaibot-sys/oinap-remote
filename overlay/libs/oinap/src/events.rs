@@ -15,12 +15,14 @@
 
 use crate::grant::{ConnKind, Tier};
 use crate::journal_fs;
-use crate::journal_guard::{checked_chain, Refusal};
+#[cfg(test)]
+use crate::journal_guard::Refusal;
+use crate::journal_guard::{checked_chain, Health};
 use crate::rid::{parse_rid, Uuid};
 use std::{
     io::{self, Write},
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{mpsc, Mutex, OnceLock},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -245,15 +247,6 @@ pub fn default_root(windows: bool, program_data: Option<&str>) -> PathBuf {
 /// One writer at a time in this process: rotation and append must not interleave.
 static WRITE_LOCK: Mutex<()> = Mutex::new(());
 
-/// The last location refusal in this process, for `--oinap-status` (`"tamper"`). It stays until
-/// the process restarts: the agent reports it once, a technician looks at the folder.
-static TAMPER: Mutex<Option<Refusal>> = Mutex::new(None);
-
-/// The last time the journal refused its location ([`crate::journal_guard`]), if ever.
-pub fn journal_tamper() -> Option<Refusal> {
-    *TAMPER.lock().unwrap_or_else(|e| e.into_inner())
-}
-
 /// The journal in `dir`. Every directory strictly below `root` down to `dir` is created when
 /// missing and checked before every append ([`crate::journal_guard`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -301,17 +294,18 @@ impl EventLog {
     }
 
     /// Appends `ev` as one line and flushes it to disk. `Err` when the line is not on disk, or
-    /// the location was refused ([`journal_fs::refusal_of`]; also kept for [`journal_tamper`]):
-    /// the caller refuses the connection.
+    /// the location was refused ([`journal_fs::refusal_of`]): the caller refuses the connection.
+    /// Blocking file I/O: async callers run it on a blocking thread.
     pub fn append(&self, ev: &RemoteEvent) -> io::Result<()> {
         let mut line = ev.to_json();
         line.push('\n');
         let _guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let result = self.append_locked(&line);
-        if let Some(refusal) = result.as_ref().err().and_then(journal_fs::refusal_of) {
-            *TAMPER.lock().unwrap_or_else(|e| e.into_inner()) = Some(refusal);
-        }
-        result
+        self.append_locked(&line)
+    }
+
+    /// The location checked afresh, writing and creating nothing (`--oinap-status`).
+    pub fn health(&self) -> Health {
+        journal_fs::inspect(&self.root, &self.dir, &self.path())
     }
 
     fn append_locked(&self, line: &str) -> io::Result<()> {
@@ -353,6 +347,7 @@ pub struct Session {
 
 impl Session {
     /// Writes `connected` to `log`. `Err`: nothing was journalled, refuse the connection.
+    /// Blocking file I/O: async callers run it on a blocking thread (`spawn_blocking`).
     pub fn open(log: EventLog, connected: RemoteEvent) -> io::Result<Session> {
         log.append(&connected)?;
         OPEN.lock()
@@ -369,7 +364,8 @@ impl Session {
         &self.connected
     }
 
-    /// Writes `disconnected`. The error is for the caller's log only.
+    /// Writes `disconnected`. The error is for the caller's log only. Blocking file I/O, like
+    /// [`Session::open`].
     pub fn end(mut self) -> io::Result<()> {
         self.finish()
     }
@@ -387,11 +383,45 @@ impl Session {
 }
 
 impl Drop for Session {
+    /// A session dropped without [`Session::end`] (the connection went away another way) leaves
+    /// the open list at once and hands its `disconnected` line to [`dropped_writer`]: a drop runs
+    /// on an async runtime thread and must not wait for the disk or the journal lock.
     fn drop(&mut self) {
-        // Already logged by `end` when it was called; a connection that ended another way has no
-        // logger here, and the line is best effort either way.
-        let _ = self.finish();
+        if self.ended {
+            return;
+        }
+        self.ended = true;
+        OPEN.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|e| e != &self.connected);
+        let line = (self.log.clone(), self.connected.disconnected());
+        let sent = dropped_writer()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .send(line);
+        if let Err(mpsc::SendError((log, ev))) = sent {
+            // The writer thread could not be started: best effort on this thread.
+            let _ = log.append(&ev);
+        }
     }
+}
+
+/// The thread that writes the `disconnected` lines of dropped sessions, started on first use.
+/// A failed write is lost (the line is best effort; `Session::end` reports its own errors).
+fn dropped_writer() -> &'static Mutex<mpsc::Sender<(EventLog, RemoteEvent)>> {
+    static WRITER: OnceLock<Mutex<mpsc::Sender<(EventLog, RemoteEvent)>>> = OnceLock::new();
+    WRITER.get_or_init(|| {
+        let (sender, receiver) = mpsc::channel::<(EventLog, RemoteEvent)>();
+        // If the thread cannot start, the receiver is dropped and `send` fails: see `drop`.
+        let _ = std::thread::Builder::new()
+            .name("oinap-journal".into())
+            .spawn(move || {
+                for (log, ev) in receiver {
+                    let _ = log.append(&ev);
+                }
+            });
+        Mutex::new(sender)
+    })
 }
 
 #[cfg(test)]
@@ -677,7 +707,6 @@ mod tests {
         let e = result.expect_err("the location must be refused");
         assert_eq!(journal_fs::refusal_of(&e), Some(want), "{e}");
         assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
-        assert!(journal_tamper().is_some());
     }
 
     #[test]
@@ -786,6 +815,69 @@ mod tests {
     }
 
     #[test]
+    fn health_of_a_clean_location_writes_nothing() {
+        let dir = TempDir::new("health-clean");
+        let log = EventLog::with_root(dir.path(), dir.path().join("Oinap").join("remote"));
+        assert_eq!(log.health(), Health::Clean);
+        assert!(!dir.path().join("Oinap").exists());
+        log.append(&vector_connected()).unwrap();
+        assert_eq!(log.health(), Health::Clean);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn health_sees_a_location_spoiled_after_the_last_write() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TempDir::new("health-spoiled");
+        let log = EventLog::new(dir.path().join("remote"));
+        log.append(&vector_connected()).unwrap();
+        fs::set_permissions(log.dir(), fs::Permissions::from_mode(0o777)).unwrap();
+        assert_eq!(log.health(), Health::Tamper(Refusal::ForeignWrite));
+        // Live: fixed again, clean again.
+        fs::set_permissions(log.dir(), fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(log.health(), Health::Clean);
+        fs::remove_file(log.path()).unwrap();
+        let target = dir.path().join("target");
+        fs::write(&target, "").unwrap();
+        fs::hard_link(&target, log.path()).unwrap();
+        assert_eq!(log.health(), Health::Tamper(Refusal::Links));
+    }
+
+    #[test]
+    fn health_reports_a_directory_that_is_a_file() {
+        let dir = TempDir::new("health-notdir");
+        let file = dir.path().join("remote");
+        fs::write(&file, "").unwrap();
+        assert_eq!(
+            EventLog::new(&file).health(),
+            Health::Tamper(Refusal::NotADirectory)
+        );
+    }
+
+    #[test]
+    fn dropping_a_session_never_blocks_on_the_journal() {
+        let dir = TempDir::new("drop-nonblocking");
+        let log = EventLog::new(dir.path());
+        let ev = RemoteEvent::connected(1_000_003, "peer", "name", Mode::View, Kind::Desktop);
+        let session = Session::open(log.clone(), ev).unwrap();
+        // Another writer holds the journal: the drop must still return at once.
+        let held = WRITE_LOCK.lock().unwrap();
+        let started = std::time::Instant::now();
+        drop(session);
+        assert!(started.elapsed() < std::time::Duration::from_millis(500));
+        assert!(!open_connections().iter().any(|e| e.conn_id == 1_000_003));
+        drop(held);
+        // The line still arrives, written off the caller's thread.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while read_lines(&log.path()).len() < 2 && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let lines = read_lines(&log.path());
+        assert_eq!(lines.len(), 2);
+        assert!(lines[1].contains(r#""ev":"disconnected""#));
+    }
+
+    #[test]
     fn session_writes_connected_then_disconnected_once() {
         let dir = TempDir::new("session");
         let log = EventLog::new(dir.path());
@@ -806,6 +898,10 @@ mod tests {
         let ev = RemoteEvent::connected(1_000_002, "peer", "name", Mode::Control, Kind::Files);
         drop(Session::open(log.clone(), ev).unwrap());
         assert!(!open_connections().iter().any(|e| e.conn_id == 1_000_002));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while read_lines(&log.path()).len() < 4 && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         assert_eq!(read_lines(&log.path()).len(), 4);
     }
 

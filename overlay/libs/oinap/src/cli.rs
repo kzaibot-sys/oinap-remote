@@ -8,13 +8,15 @@
 //! - [`EXIT_BAD_REQUEST`] 2: stdin of `--oinap-apply` is not a valid request;
 //! - [`EXIT_FORBIDDEN`] 3: the process is not SYSTEM (or, for `--oinap-apply`, an elevated
 //!   administrator); decided by the launch gate (`crate::station`) before anything runs;
-//! - [`EXIT_SERVICE_DOWN`] 4: the station's IPC did not answer within [`DEADLINE_MS`];
+//! - [`EXIT_SERVICE_DOWN`] 4: the station's IPC did not answer within [`DEADLINE_MS`], or
+//!   `--oinap-apply`'s stdin was not closed within it;
 //! - [`EXIT_REJECTED`] 5: the station answered but refused a value (`N`), or the ID did not stick;
-//! - [`EXIT_TAMPER`] 6: the process serving the IPC pipe is not LocalSystem. Nothing secret was
-//!   sent. stdout carries [`TAMPER_LINE`]; the agent reports a `tamper` event.
+//! - [`EXIT_TAMPER`] 6: the process serving the IPC pipe is not LocalSystem in session 0. Nothing
+//!   secret was sent. stdout carries [`TAMPER_LINE`]; the agent reports a `tamper` event. Also
+//!   `--oinap-status` when its report carries `"tamper"` (the journal location).
 
-use crate::apply::{parse_apply, read_request, ApplyRequest};
-use std::io::Read;
+use crate::apply::{parse_apply, read_request, ApplyError, ApplyRequest};
+use std::{io::Read, sync::mpsc, time::Duration};
 
 pub const EXIT_OK: i32 = 0;
 pub const EXIT_BAD_REQUEST: i32 = 2;
@@ -35,8 +37,9 @@ pub struct Unavailable;
 
 /// The station's main IPC as the commands use it: one pipe, opened once.
 pub trait StationIpc {
-    /// Whether the process serving this pipe runs as LocalSystem (Windows:
-    /// `GetNamedPipeServerProcessId`, then that process's token user is the SYSTEM SID).
+    /// Whether the process serving this pipe runs as LocalSystem in session 0 (Windows:
+    /// `GetNamedPipeServerProcessId`, that process's token user is the SYSTEM SID, and
+    /// `GetNamedPipeServerSessionId` is 0; [`pipe_server_trusted`]).
     /// `None` when it cannot be told: treated as not SYSTEM.
     fn server_is_system(&mut self) -> Option<bool>;
     fn id(&mut self) -> Result<String, Unavailable>;
@@ -105,11 +108,32 @@ fn open_verified<C: StationIpc>(
 /// serves it before any secret goes out (6), then sets the ID if it differs, clears the view
 /// password, sets the control password and the view password. Clearing first means neither new
 /// password can collide with an old one on the station's "must differ" check.
-pub fn apply<R: Read, C: StationIpc>(
+///
+/// stdin must be read and closed within [`DEADLINE_MS`] as well: a writer that never closes it
+/// exits 4 without the station being contacted.
+pub fn apply<R: Read + Send + 'static, C: StationIpc>(
     stdin: R,
     connect: impl FnOnce() -> Result<C, Unavailable>,
 ) -> Outcome {
-    let request = match read_request(stdin).and_then(|json| parse_apply(&json)) {
+    apply_within(stdin, Duration::from_millis(DEADLINE_MS), connect)
+}
+
+/// [`apply`] with `stdin_deadline` for reading stdin.
+pub fn apply_within<R: Read + Send + 'static, C: StationIpc>(
+    stdin: R,
+    stdin_deadline: Duration,
+    connect: impl FnOnce() -> Result<C, Unavailable>,
+) -> Outcome {
+    let json = match read_within(stdin, stdin_deadline) {
+        Some(json) => json,
+        None => {
+            return Outcome::fail(
+                EXIT_SERVICE_DOWN,
+                "stdin was not closed within the deadline; nothing sent",
+            )
+        }
+    };
+    let request = match json.and_then(|json| parse_apply(&json)) {
         Ok(request) => request,
         Err(e) => return Outcome::fail(EXIT_BAD_REQUEST, e.reason()),
     };
@@ -122,6 +146,30 @@ pub fn apply<R: Read, C: StationIpc>(
         Err(Step::Down) => Outcome::down(),
         Err(Step::Refused(what)) => Outcome::fail(EXIT_REJECTED, what),
     }
+}
+
+/// [`read_request`] on a helper thread; `None` when it did not finish within `deadline` (the
+/// thread is left blocked on the reader; the process exits right after).
+fn read_within<R: Read + Send + 'static>(
+    stdin: R,
+    deadline: Duration,
+) -> Option<Result<String, ApplyError>> {
+    let (sender, receiver) = mpsc::channel();
+    let spawned = std::thread::Builder::new()
+        .name("oinap-stdin".into())
+        .spawn(move || {
+            let _ = sender.send(read_request(stdin));
+        });
+    if spawned.is_err() {
+        return Some(Err(ApplyError::Unreadable));
+    }
+    receiver.recv_timeout(deadline).ok()
+}
+
+/// Whether the pipe's server may be sent a secret: its process runs as LocalSystem and in session
+/// 0 (services). Anything unknown is no.
+pub fn pipe_server_trusted(is_system: Option<bool>, session_id: Option<u32>) -> bool {
+    is_system == Some(true) && session_id == Some(0)
 }
 
 /// Why `--oinap-apply` stopped after the pipe was verified.
@@ -270,7 +318,7 @@ mod tests {
 
     fn run_apply(stdin: &str, fake: Fake) -> (Outcome, Vec<String>) {
         let mut calls = Vec::new();
-        let outcome = apply(stdin.as_bytes(), || {
+        let outcome = apply(std::io::Cursor::new(stdin.as_bytes().to_vec()), || {
             Ok(Recorder {
                 inner: fake,
                 out: &mut calls,
@@ -351,7 +399,7 @@ mod tests {
         });
         assert_eq!(outcome.code, EXIT_BAD_REQUEST);
         assert!(!opened.get());
-        let outcome = apply("x".repeat(5000).as_bytes(), || Ok(Fake::good()));
+        let outcome = apply(std::io::Cursor::new("x".repeat(5000)), || Ok(Fake::good()));
         assert_eq!(outcome.code, EXIT_BAD_REQUEST);
     }
 
@@ -439,6 +487,56 @@ mod tests {
             outcome.stdout.as_deref(),
             Some(r#"{"v":1,"tamper":"journal_hard_link"}"#)
         );
+    }
+
+    /// stdin that never ends until the test lets it.
+    struct Stalled(std::sync::mpsc::Receiver<()>);
+
+    impl Read for Stalled {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            let _ = self.0.recv();
+            Ok(0)
+        }
+    }
+
+    #[test]
+    fn stdin_that_never_closes_exits_4_without_touching_the_station() {
+        let (release, stalled) = std::sync::mpsc::channel();
+        let started = std::time::Instant::now();
+        let outcome = apply_within(
+            Stalled(stalled),
+            std::time::Duration::from_millis(100),
+            || -> Result<Fake, Unavailable> { panic!("the station must not be contacted") },
+        );
+        assert_eq!(outcome.code, EXIT_SERVICE_DOWN);
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        let _ = release.send(());
+    }
+
+    #[test]
+    fn stdin_within_the_deadline_is_applied() {
+        let mut calls = Vec::new();
+        let outcome = apply_within(
+            std::io::Cursor::new(VALID.as_bytes().to_vec()),
+            std::time::Duration::from_secs(5),
+            || {
+                Ok(Recorder {
+                    inner: Fake::good(),
+                    out: &mut calls,
+                })
+            },
+        );
+        assert_eq!(outcome.code, EXIT_OK);
+        assert!(calls.iter().any(|c| c.starts_with("control")), "{calls:?}");
+    }
+
+    #[test]
+    fn pipe_server_must_be_system_in_session_0() {
+        assert!(pipe_server_trusted(Some(true), Some(0)));
+        assert!(!pipe_server_trusted(Some(true), Some(1)));
+        assert!(!pipe_server_trusted(Some(true), None));
+        assert!(!pipe_server_trusted(Some(false), Some(0)));
+        assert!(!pipe_server_trusted(None, Some(0)));
     }
 
     #[test]

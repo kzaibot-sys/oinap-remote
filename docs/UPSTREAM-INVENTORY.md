@@ -221,9 +221,11 @@ Global Constraints.
   отказ не создаёт соль (раньше `ensure_permanent_password_salt` до сравнения мог её создать в памяти). При пустой
   соли пароля просмотра с ней быть не может (его запись создаёт соль через `get_salt`), сравнивать не с чем. Тест
   `config::oinap_view_password_tests::control_password_collision_is_read_only`.
-- Клиентская сторона: `:1044` `ConnectionTmpl<ConnClient>::oinap_server_pid` (`GetNamedPipeServerProcessId`).
+- Клиентская сторона: `:1046` `ConnectionTmpl<ConnClient>::oinap_server_pid` (`GetNamedPipeServerProcessId`) и
+  `:1057` `oinap_server_session_id` (`GetNamedPipeServerSessionId`), только в `oinap-station`.
   Команда агента до отправки чего-либо проверяет, что процесс-сервер канала — LocalSystem
-  (`platform::windows::is_process_running_as_system`: токен процесса, SID пользователя = SYSTEM). Иначе ничего не
+  (`platform::windows::is_process_running_as_system`: токен процесса, SID пользователя = SYSTEM) и в сеансе 0
+  (`oinap::cli::pipe_server_trusted`). Иначе ничего не
   отправляется, выход 6 и `{"v":1,"tamper":"ipc_server_not_system"}` в stdout. Это поверх проверки upstream в
   `ipc/windows.rs` `ensure_server` (владелец и DACL канала).
 
@@ -294,17 +296,18 @@ flutter: на станции `platform/windows.rs:4111` (`handle_service_control
 ### Команды агента (контракт CLI станции, Task 5)
 
 Вызывает агент Oinap (служба под SYSTEM). Логика и коды выхода — `oinap::cli`, `oinap::apply`, `oinap::status`
-(тесты там); `src/oinap_cli.rs` только передаёт данные по основному каналу IPC. Вся команда укладывается в 10 с
-(`oinap::cli::DEADLINE_MS`).
+(тесты там); `src/oinap_cli.rs` (модуль есть только в сборке `oinap-station`) только передаёт данные по основному
+каналу IPC. Вся команда укладывается в 10 с (`oinap::cli::DEADLINE_MS`); stdin `--oinap-apply` тоже читается не
+дольше этого срока (отдельный поток), иначе выход 4 без обращения к станции.
 
 | Код | Значение |
 |---|---|
 | 0 | сделано |
 | 2 | stdin `--oinap-apply` не проходит `parse_apply` (больше 4 КиБ, не JSON, `v != 1`, ID не `^[a-z][a-z0-9_-]{5,15}$`, пароль не 16–64 печатных ASCII, пароли совпадают); канал не открывается |
 | 3 | токен не тот (решает шлюз запуска до всего остального) |
-| 4 | служба не ответила за 10 с |
+| 4 | служба не ответила за 10 с, или stdin `--oinap-apply` не закрыт за 10 с |
 | 5 | (добавлено) станция ответила отказом (`N`) или ID не применился |
-| 6 | (добавлено) канал обслуживает не LocalSystem; ничего не отправлено, stdout `{"v":1,"tamper":"ipc_server_not_system"}`. Или `--oinap-status`: отчёт с полем `"tamper":"journal_…"` (журнал отказался от места, ниже). Агент шлёт событие `tamper` |
+| 6 | (добавлено) канал обслуживает не LocalSystem в сеансе 0; ничего не отправлено, stdout `{"v":1,"tamper":"ipc_server_not_system"}`. Или `--oinap-status`: отчёт с полем `"tamper":"journal_…"` (журнал отказался от места, ниже). Агент шлёт событие `tamper` |
 
 - `--oinap-apply`: ID (только если отличается, `Config(("id", …))`, затем читается обратно), пароль просмотра
   очищается, ставится пароль управления (`OinapIpc::ControlPassword`, ответ `Ack`), ставится пароль просмотра
@@ -313,7 +316,9 @@ flutter: на станции `platform/windows.rs:4111` (`handle_service_control
 - `--oinap-status`: строка `{"v":1,"version","id","registered","connections":[…],"viewPasswordSet"}`.
   `registered` = онлайн-состояние связи с hbbs `> 0` и ключ подтверждён; подключения — открытые записи журнала,
   которые ещё есть в `AUTHED_CONNS`. `viewPasswordSet` (добавлено): `false` значит, что пароль просмотра пропал
-  (например, после смены соли), агент повторяет `--oinap-apply`.
+  (например, после смены соли), агент повторяет `--oinap-apply`. При каждом вызове место журнала проверяется заново,
+  только чтением (`oinap::journal_guard::assess`, ниже): отказ — поле `"tamper":"journal_…"` и выход 6; ошибка
+  чтения — поле `"journalError":"…"` (выход 0). Оба поля появляются только когда есть.
 - `--oinap-close-all`: каждому авторизованному подключению `OinapIpc::CloseAll` (`connection.rs:1249`), оно
   закрывается как по кнопке в CM; stdout `{"v":1,"closed":<n>}`.
 
@@ -324,7 +329,9 @@ flutter: на станции `platform/windows.rs:4111` (`handle_service_control
 сбрасывается на диск (`sync_data`). Ошибка записи — вход отклонён с `oinap.err.auditUnavailable`. `on_close` (и
 drop соединения) пишет `disconnected` (`:2898`), ошибка только в лог. Перед строкой, с которой файл превысил бы
 1 МиБ, он переименовывается в `events.1.jsonl` (старый заменяется; если переименовать не удалось, строка всё равно
-пишется). `peerId` и `peerName` обрезаются до 256 символов, `rid` берётся из полного `my_name`.
+пишется). `peerId` и `peerName` обрезаются до 256 символов, `rid` берётся из полного `my_name`. Запись с диском
+(`Session::open`, `Session::end`) идёт через `tokio::task::spawn_blocking`; сессия, брошенная без `end`, отдаёт
+строку `disconnected` фоновому потоку `oinap-journal` и не ждёт диска в `Drop`.
 
 Место журнала проверяется перед каждой записью и ротацией (`oinap::journal_guard` — решения, тесты таблиц;
 `oinap::journal_fs` — Win32 за `cfg(windows)`). Пишет SYSTEM, а в `%ProgramData%` обычный пользователь может
@@ -342,8 +349,9 @@ drop соединения) пишет `disconnected` (`:2898`), ошибка т�
 - `events.jsonl` открывается (`OPEN_ALWAYS`) с `FILE_FLAG_OPEN_REPARSE_POINT` и `DELETE`; по дескриптору: не
   каталог, не точка повторной обработки, `nNumberOfLinks == 1`. Пишется и при ротации переименовывается
   (`SetFileInformationByHandle(FileRenameInfo)`) только этот проверенный дескриптор.
-- Отказ — вход отклонён (`oinap.err.auditUnavailable`), причина запоминается до перезапуска процесса и
-  `--oinap-status` выводит её как `"tamper":"journal_owner|journal_foreign_write|journal_reparse_point|journal_hard_link|journal_not_a_directory|journal_not_a_file|journal_placement"`
+- Отказ — вход отклонён (`oinap.err.auditUnavailable`). `--oinap-status` проверяет место заново при каждом вызове
+  (без записи и создания: каталоги по цепочке, затем файл, если есть; отсутствующий каталог или файл — чисто) и
+  выводит отказ как `"tamper":"journal_owner|journal_foreign_write|journal_reparse_point|journal_hard_link|journal_not_a_directory|journal_not_a_file|journal_placement"`
   с кодом выхода 6; агент шлёт событие `tamper`.
 
 ## 7. Проверка обновлений upstream
