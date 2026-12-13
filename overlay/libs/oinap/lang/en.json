@@ -6,5 +6,7 @@
   "oinap.openFromAdmin": "Open a PC from Oinap admin: Hall → PC → Connect",
   "oinap.about.source": "Source code (AGPL-3.0)",
   "oinap.about.basedOn": "Based on RustDesk",
-  "oinap.update.installed": "Updated to {0}"
+  "oinap.update.installed": "Updated to {0}",
+  "oinap.about.license": "License",
+  "oinap.about.fontLicense": "Golos Text font licence (OFL-1.1)"
 }

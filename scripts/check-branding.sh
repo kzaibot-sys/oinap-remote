@@ -8,6 +8,9 @@
 #      (sha256 against the list in docs/UPSTREAM-INVENTORY.md, section 14);
 #   3. oinap_theme.g.dart is what scripts/gen-theme.py makes of branding/tokens.json;
 #   4. the font is declared in pubspec.yaml and the file in the tree is the one in branding/fonts/.
+#   5. the OFL text asset is the one in branding/fonts/;
+#   6. no RustDesk in ProductName, FileDescription, InternalName, OriginalFilename of Runner.rc and Cargo.toml;
+#   7. currentThemeMode() has no light, system or preference branch (dark only).
 # The strings of the built exe are checked by the build job (Task 9), not here.
 # Exit: 0 clean, 1 a check failed (each problem printed), 2 usage error.
 set -euo pipefail
@@ -21,10 +24,22 @@ INVENTORY="$ROOT/docs/UPSTREAM-INVENTORY.md"
 fail=0
 problem() { echo "check-branding: $*" >&2; fail=1; }
 
-# 1. Colour literals.
+# 1. Colour literals, also with spaces or line breaks after `Color(`.
 while IFS= read -r hit; do
-  problem "colour literal outside oinap_theme.g.dart: ${hit#"$WORK"/}"
-done < <(grep -rnE --include='*.dart' 'Color\(0[xX]' "$WORK/flutter/lib" | grep -v '/lib/oinap/oinap_theme\.g\.dart:' || true)
+  problem "colour literal outside oinap_theme.g.dart: $hit"
+done < <(python3 -I - "$WORK" <<'PY'
+import pathlib, re, sys
+work = pathlib.Path(sys.argv[1])
+pattern = re.compile(r"Color\(\s*0[xX]")
+for path in sorted((work / "flutter/lib").rglob("*.dart")):
+    if path.as_posix().endswith("/lib/oinap/oinap_theme.g.dart"):
+        continue
+    text = path.read_text(encoding="utf-8")
+    for m in pattern.finditer(text):
+        line = text.count("\n", 0, m.start()) + 1
+        print(f"{path.relative_to(work).as_posix()}:{line}")
+PY
+)
 
 # 2. Upstream logos. The list is the sha256 block of the inventory: "<64 hex>  <path>".
 hashes="$(awk '/^```sha256$/{on=1;next} /^```$/{on=0} on && /^[0-9a-f]{64}  /{print $1}' "$INVENTORY")"
@@ -54,6 +69,41 @@ if [ ! -f "$font" ]; then
   problem "flutter/assets/oinap/GolosText-Variable.ttf is missing"
 elif ! cmp -s "$font" "$ROOT/branding/fonts/GolosText-Variable.ttf"; then
   problem "flutter/assets/oinap/GolosText-Variable.ttf differs from branding/fonts/GolosText-Variable.ttf (run scripts/gen-icons.sh)"
+fi
+
+# 5. Licence texts shipped in the app.
+ofl="$WORK/flutter/assets/oinap/OFL-GolosText.txt"
+if [ ! -f "$ofl" ]; then
+  problem "flutter/assets/oinap/OFL-GolosText.txt is missing"
+elif ! cmp -s "$ofl" "$ROOT/branding/fonts/OFL-GolosText.txt"; then
+  problem "flutter/assets/oinap/OFL-GolosText.txt differs from branding/fonts/OFL-GolosText.txt (run scripts/gen-icons.sh)"
+fi
+
+# 6. Windows exe version resource: no RustDesk in the product identity (CompanyName and LegalCopyright
+#    keep the upstream copyright on purpose).
+identity='(ProductName|FileDescription|InternalName|OriginalFilename)'
+for f in flutter/windows/runner/Runner.rc Cargo.toml; do
+  [ -f "$WORK/$f" ] || continue
+  while IFS= read -r hit; do
+    problem "exe metadata names RustDesk: $f:$hit"
+  done < <(grep -inE "^[[:space:]]*(VALUE[[:space:]]+\"$identity\"|$identity[[:space:]]*=).*rustdesk" "$WORK/$f" || true)
+done
+
+# 7. Dark only: currentThemeMode() must not have a light, system or preference branch.
+if [ -f "$WORK/flutter/lib/common.dart" ]; then
+  if ! python3 -I - "$WORK/flutter/lib/common.dart" <<'PY'
+import re, sys
+text = open(sys.argv[1], encoding="utf-8").read()
+m = re.search(r"static ThemeMode currentThemeMode\(\)\s*(?:=>(.*?);|\{(.*?)\n  \})", text, re.S)
+if not m:
+    sys.exit("currentThemeMode() not found")
+body = m.group(1) or m.group(2) or ""
+if re.search(r"ThemeMode\.(light|system)|Brightness|Preference|preference", body):
+    sys.exit("currentThemeMode() has a light, system or preference branch")
+PY
+  then
+    problem "flutter/lib/common.dart: currentThemeMode() must return ThemeMode.dark only"
+  fi
 fi
 
 [ "$fail" -eq 0 ] || exit 1

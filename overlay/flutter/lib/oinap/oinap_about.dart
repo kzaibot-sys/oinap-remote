@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show rootBundle;
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:url_launcher/url_launcher_string.dart';
 
+import 'oinap_links.dart';
 import 'oinap_strings.dart';
 import 'oinap_theme.g.dart';
 
@@ -13,11 +15,16 @@ class OinapAbout extends StatelessWidget {
   const OinapAbout({
     super.key,
     required this.version,
+    this.oinapRelease = oinapVersion,
     this.details = const <String>[],
     this.license = '',
   });
 
+  /// The version the build reports (upstream's version string).
   final String version;
+
+  /// The full Oinap version; the source and LICENSE links point to the applied tree of it.
+  final String oinapRelease;
 
   /// Lines under the version: build date, fingerprint, ID.
   final List<String> details;
@@ -27,6 +34,19 @@ class OinapAbout extends StatelessWidget {
 
   static const String upstreamCopyright =
       'Copyright © Purslane Tech Pte. Ltd. (RustDesk), AGPL-3.0';
+
+  /// The OFL text of the font, shipped as an asset next to the app.
+  Future<void> _showFontLicense(BuildContext context) async {
+    final text = await rootBundle.loadString('assets/oinap/OFL-GolosText.txt');
+    if (!context.mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(oinapText(OinapKeys.aboutFontLicense)),
+        content: SingleChildScrollView(child: SelectableText(text)),
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -66,8 +86,16 @@ class OinapAbout extends StatelessWidget {
           ),
         ),
         row(Text(oinapText(OinapKeys.aboutBasedOn), style: text.bodyMedium)),
-        linkRow(oinapText(OinapKeys.aboutSource), OinapLinks.source(version)),
-        linkRow('LICENSE', OinapLinks.license(version)),
+        linkRow(
+            oinapText(OinapKeys.aboutSource), OinapLinks.source(oinapRelease)),
+        linkRow(oinapText(OinapKeys.aboutLicense),
+            OinapLinks.license(oinapRelease)),
+        row(
+          InkWell(
+            onTap: () => _showFontLicense(context),
+            child: Text(oinapText(OinapKeys.aboutFontLicense), style: link),
+          ),
+        ),
         const SizedBox(height: 12),
         SelectionArea(
           child: Text(

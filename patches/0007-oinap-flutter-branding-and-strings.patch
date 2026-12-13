@@ -5,10 +5,27 @@ Subject: [PATCH 7/7] oinap: flutter branding and strings
 
 
 diff --git a/Cargo.toml b/Cargo.toml
-index a1ec98a485ba38cf32367d875cc03bff414b48b7..97f83ad5754e3be0ca741a75148e3b2a647d17f9 100644
+index a1ec98a485ba38cf32367d875cc03bff414b48b7..36def393f76464d4ad043945bf50e5e090f4d476 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
-@@ -287,7 +287,7 @@ tokio = { version = "1.44", features = ["test-util"] }
+@@ -265,10 +265,12 @@ webrtc-util = { git = "https://github.com/rustdesk-org/webrtc", rev = "49c89bd8d
+ webrtc-sctp = { git = "https://github.com/rustdesk-org/webrtc", rev = "49c89bd8d30e6e62e4c1a96cee38fdc11f79ef63" }
+ 
+ [package.metadata.winres]
+-LegalCopyright = "Copyright © 2026 Purslane Tech Pte. Ltd. All rights reserved."
+-ProductName = "RustDesk"
+-FileDescription = "RustDesk Remote Desktop"
+-OriginalFilename = "rustdesk.exe"
++LegalCopyright = "Copyright © 2026 Oinap. Based on RustDesk, Copyright © 2026 Purslane Tech Pte. Ltd. AGPL-3.0."
++CompanyName = "Oinap; based on RustDesk by Purslane Tech Pte. Ltd."
++ProductName = "Oinap Remote"
++FileDescription = "Oinap Remote"
++InternalName = "OinapRemote"
++OriginalFilename = "OinapRemote.exe"
+ 
+ [target.'cfg(target_os="windows")'.build-dependencies]
+ winres = "0.1"
+@@ -287,7 +289,7 @@ tokio = { version = "1.44", features = ["test-util"] }
  [package.metadata.bundle]
  name = "RustDesk"
  identifier = "com.carriez.rustdesk"
@@ -79,7 +96,7 @@ index 4d43f8bcdd38dd141cb95f8387f1480f29957125..00000000000000000000000000000000
 -<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" xml:space="preserve" viewBox="66.993 897.484 26 26"><linearGradient id="a" x1=".148" x2=".845" y1=".851" y2=".154" gradientTransform="matrix(26.301 0 0 26.331 90.674 911.757)" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#0071ff"/><stop offset="1" stop-color="#00bfe1"/></linearGradient><defs><linearGradient xlink:href="#a" id="b" x1=".148" x2=".845" y1=".851" y2=".154" gradientTransform="matrix(26.00048 0 0 25.99935 66.993 897.485)" gradientUnits="userSpaceOnUse"/></defs><path fill="url(#b)" d="m89.318 903.552-2.135 2.122c-.376.337-.558.879-.347 1.337 1.422 2.976.882 6.524-1.452 8.856-2.335 2.331-5.887 2.87-8.866 1.449-.439-.197-.954-.03-1.292.312l-2.17 2.167a1.154 1.154 0 0 0 .208 1.81 13.005 13.005 0 0 0 15.91-1.912 12.97 12.97 0 0 0 1.956-15.887 1.154 1.154 0 0 0-1.812-.254zm-18.467-2.305a12.969 12.969 0 0 0-2.02 15.885 1.154 1.154 0 0 0 1.812.254l2.124-2.11c.385-.336.572-.884.359-1.348-1.423-2.976-.884-6.524 1.451-8.856 2.334-2.332 5.887-2.871 8.866-1.45.434.194.942.033 1.281-.3l2.182-2.18a1.152 1.152 0 0 0-.208-1.81 13.009 13.009 0 0 0-15.893 1.973z"/></svg>
 \ No newline at end of file
 diff --git a/flutter/lib/common.dart b/flutter/lib/common.dart
-index ec7ab980fda5458eefdaa0671e772e97b36be815..b1d8f65467bad27fd7eaee4c28ccc25da1715ffe 100644
+index ec7ab980fda5458eefdaa0671e772e97b36be815..6f2b183fd471438a1779665cb9f7301237a55ce7 100644
 --- a/flutter/lib/common.dart
 +++ b/flutter/lib/common.dart
 @@ -1,6 +1,5 @@
@@ -393,7 +410,29 @@ index ec7ab980fda5458eefdaa0671e772e97b36be815..b1d8f65467bad27fd7eaee4c28ccc25d
  
    static ThemeMode getThemeModePreference() {
      return themeModeFromString(bind.mainGetLocalOption(key: kCommConfKeyTheme));
-@@ -1313,15 +1105,15 @@ void msgBox(SessionID sessionId, String type, String title, String text,
+@@ -596,19 +388,8 @@ class MyTheme {
+     }
+   }
+ 
+-  static ThemeMode currentThemeMode() {
+-    final preference = getThemeModePreference();
+-    if (preference == ThemeMode.system) {
+-      if (WidgetsBinding.instance.platformDispatcher.platformBrightness ==
+-          Brightness.light) {
+-        return ThemeMode.light;
+-      } else {
+-        return ThemeMode.dark;
+-      }
+-    } else {
+-      return preference;
+-    }
+-  }
++  // Oinap Remote: dark only. Upstream code that asks for the mode must never see light.
++  static ThemeMode currentThemeMode() => ThemeMode.dark;
+ 
+   static ColorThemeExtension color(BuildContext context) {
+     return Theme.of(context).extension<ColorThemeExtension>()!;
+@@ -1313,15 +1094,15 @@ void msgBox(SessionID sessionId, String type, String title, String text,
  
  Color? _msgboxColor(String type) {
    if (type == "input-password" || type == "custom-os-password") {
@@ -413,7 +452,7 @@ index ec7ab980fda5458eefdaa0671e772e97b36be815..b1d8f65467bad27fd7eaee4c28ccc25d
  }
  
  Widget msgboxIcon(String type) {
-@@ -3770,29 +3562,8 @@ Color? disabledTextColor(BuildContext context, bool enabled) {
+@@ -3770,29 +3551,8 @@ Color? disabledTextColor(BuildContext context, bool enabled) {
        : Theme.of(context).textTheme.titleLarge?.color?.withOpacity(0.6);
  }
  
@@ -445,7 +484,7 @@ index ec7ab980fda5458eefdaa0671e772e97b36be815..b1d8f65467bad27fd7eaee4c28ccc25d
  
  const _kDefaultLogoAsset = 'assets/logo.png';
  const _kLightLogoAsset = 'assets/logo_light.png';
-@@ -3859,14 +3630,16 @@ class _LogoState extends State<_Logo> {
+@@ -3859,14 +3619,16 @@ class _LogoState extends State<_Logo> {
  }
  
  // max 300 x 60
@@ -608,7 +647,7 @@ index 71e3edecc7f0d553322f374afe2c7b0f292f6d92..ccc291f720a18a96d61ddea1672e3162
                  ))
            ],
 diff --git a/flutter/lib/desktop/pages/desktop_setting_page.dart b/flutter/lib/desktop/pages/desktop_setting_page.dart
-index 77d445fc1761225acab81556ba45c3e0f0f89b0f..07b302d267f018408e3f52eedf43fb57afe1f228 100644
+index 77d445fc1761225acab81556ba45c3e0f0f89b0f..ae2460079c17588ae720a9324f1b619f84403423 100644
 --- a/flutter/lib/desktop/pages/desktop_setting_page.dart
 +++ b/flutter/lib/desktop/pages/desktop_setting_page.dart
 @@ -4,6 +4,7 @@ import 'dart:io';
@@ -627,7 +666,42 @@ index 77d445fc1761225acab81556ba45c3e0f0f89b0f..07b302d267f018408e3f52eedf43fb57
  
  import '../../common/widgets/dialog.dart';
  import '../../common/widgets/login.dart';
-@@ -2637,75 +2637,20 @@ class _AboutState extends State<_About> {
+@@ -466,32 +466,8 @@ class _GeneralState extends State<_General> {
+     });
+   }
+ 
+-  Widget theme() {
+-    final current = MyTheme.getThemeModePreference().toShortString();
+-    onChanged(String value) async {
+-      await MyTheme.changeDarkMode(MyTheme.themeModeFromString(value));
+-      setState(() {});
+-    }
+-
+-    final isOptFixed = isOptionFixed(kCommConfKeyTheme);
+-    return _Card(title: 'Theme', children: [
+-      _Radio<String>(context,
+-          value: 'light',
+-          groupValue: current,
+-          label: 'Light',
+-          onChanged: isOptFixed ? null : onChanged),
+-      _Radio<String>(context,
+-          value: 'dark',
+-          groupValue: current,
+-          label: 'Dark',
+-          onChanged: isOptFixed ? null : onChanged),
+-      _Radio<String>(context,
+-          value: 'system',
+-          groupValue: current,
+-          label: 'Follow System',
+-          onChanged: isOptFixed ? null : onChanged),
+-    ]);
+-  }
++  // Oinap Remote: there is one (dark) theme, so there is nothing to choose.
++  Widget theme() => const Offstage();
+ 
+   Widget service() {
+     if (bind.isOutgoingOnly()) {
+@@ -2637,75 +2613,20 @@ class _AboutState extends State<_About> {
        final buildDate = data['buildDate'].toString();
        final fingerprint = data['fingerprint'].toString();
        final myId = data['myId'].toString();
@@ -997,7 +1071,7 @@ index 49bd5976de56ed78e77cada4a06e66aeb991afb9..9337b161ff868ffc56858d6c694db1c2
        fonts:
          - asset: assets/gestures.ttf
 diff --git a/flutter/windows/runner/Runner.rc b/flutter/windows/runner/Runner.rc
-index 88d18544eb8f6d95aeb595a98736015eaa3c1aa9..31dbceef7cb814b6531c9a342abb8156efe1e11e 100644
+index 88d18544eb8f6d95aeb595a98736015eaa3c1aa9..790d472ce50a7c0c28c38d4e593fc58ed315821d 100644
 --- a/flutter/windows/runner/Runner.rc
 +++ b/flutter/windows/runner/Runner.rc
 @@ -52,7 +52,7 @@ END
@@ -1009,6 +1083,26 @@ index 88d18544eb8f6d95aeb595a98736015eaa3c1aa9..31dbceef7cb814b6531c9a342abb8156
  
  
  /////////////////////////////////////////////////////////////////////////////
+@@ -89,13 +89,13 @@ BEGIN
+     BEGIN
+         BLOCK "040904e4"
+         BEGIN
+-            VALUE "CompanyName", "Purslane Tech Pte. Ltd." "\0"
+-            VALUE "FileDescription", "RustDesk Remote Desktop" "\0"
++            VALUE "CompanyName", "Oinap; based on RustDesk by Purslane Tech Pte. Ltd." "\0"
++            VALUE "FileDescription", "Oinap Remote" "\0"
+             VALUE "FileVersion", VERSION_AS_STRING "\0"
+-            VALUE "InternalName", "rustdesk" "\0"
+-            VALUE "LegalCopyright", "Copyright © 2026 Purslane Tech Pte. Ltd. All rights reserved." "\0"
+-            VALUE "OriginalFilename", "rustdesk.exe" "\0"
+-            VALUE "ProductName", "RustDesk" "\0"
++            VALUE "InternalName", "OinapRemote" "\0"
++            VALUE "LegalCopyright", "Copyright © 2026 Oinap. Based on RustDesk, Copyright © 2026 Purslane Tech Pte. Ltd. AGPL-3.0." "\0"
++            VALUE "OriginalFilename", "OinapRemote.exe" "\0"
++            VALUE "ProductName", "Oinap Remote" "\0"
+             VALUE "ProductVersion", VERSION_AS_STRING "\0"
+         END
+     END
 diff --git a/flutter/windows/runner/resources/app_icon.ico b/flutter/windows/runner/resources/app_icon.ico
 deleted file mode 100644
 index fe2650a791f3b32141006f18a054a76423dd2fba..0000000000000000000000000000000000000000
@@ -4871,13 +4965,20 @@ zDel8XUS*s7ee=b#77MH7@4WmS@WX}0_>Rusc{$q^z79MVDUyXMeC!|zf9G|$A;#*q
 O@Sg}4xo~EP*#80bVj{T!
 
 diff --git a/src/lang.rs b/src/lang.rs
-index 0f03b269643afdec3734bf49d99e08c4fad0638b..ef286e0d4113a465eb8282f1a256811696ce7de7 100644
+index 0f03b269643afdec3734bf49d99e08c4fad0638b..84b8791136dcd29147a665a535794a54c1d64600 100644
 --- a/src/lang.rs
 +++ b/src/lang.rs
-@@ -208,6 +208,12 @@ pub fn translate_locale(name: String, locale: &str) -> String {
+@@ -208,6 +208,19 @@ pub fn translate_locale(name: String, locale: &str) -> String {
          locale,
          cjk_ui_unavailable(),
      );
++    translate_lang(name, &lang)
++}
++
++// The lookup for an already resolved language (`ru`, `kz`, ...), so tests do not depend on the
++// saved `lang` option.
++fn translate_lang(name: String, lang: &str) -> String {
++    let lang = lang.to_owned();
 +    // Oinap Remote: our own strings (`oinap.*`) come before upstream's tables. An unknown
 +    // language gets Russian there.
 +    #[cfg(feature = "oinap")]
@@ -4887,7 +4988,7 @@ index 0f03b269643afdec3734bf49d99e08c4fad0638b..ef286e0d4113a465eb8282f1a2568116
      let m = match lang.as_str() {
          "fr" => fr::T.deref(),
          "zh-cn" => cn::T.deref(),
-@@ -271,6 +277,12 @@ pub fn translate_locale(name: String, locale: &str) -> String {
+@@ -271,6 +284,12 @@ pub fn translate_locale(name: String, locale: &str) -> String {
          if let Some(value) = placeholder_value.as_ref() {
              s = s.replace("{}", &value);
          }
@@ -4900,7 +5001,7 @@ index 0f03b269643afdec3734bf49d99e08c4fad0638b..ef286e0d4113a465eb8282f1a2568116
          if !crate::is_rustdesk() {
              if s.contains("RustDesk")
                  && !name.starts_with("upgrade_rustdesk_server_pro")
-@@ -357,6 +369,27 @@ mod test {
+@@ -357,6 +376,29 @@ mod test {
          );
      }
  
@@ -4910,17 +5011,19 @@ index 0f03b269643afdec3734bf49d99e08c4fad0638b..ef286e0d4113a465eb8282f1a2568116
 +        use super::*;
 +
 +        // Every upstream key in ru, kk (upstream's `kz`) and en comes out without the upstream name.
-+        for (locale, table) in [("ru", &*ru::T), ("kk", &*kz::T), ("en", &*en::T)] {
++        for (lang, table) in [("ru", &*ru::T), ("kz", &*kz::T), ("en", &*en::T)] {
 +            for key in table.keys() {
-+                let shown = translate_locale(key.to_string(), locale);
-+                assert!(!shown.contains("RustDesk"), "{locale} {key:?} => {shown:?}");
++                let shown = translate_lang(key.to_string(), lang);
++                assert!(!shown.contains("RustDesk"), "{lang} {key:?} => {shown:?}");
 +            }
 +        }
 +        // Our keys come first, in the three languages; any other language gets Russian.
-+        let t = |key: &str, locale: &str| translate_locale(key.to_owned(), locale);
-+        assert_eq!(t("oinap.viewOnly", "kk"), "Тек көру");
++        let t = |key: &str, lang: &str| translate_lang(key.to_owned(), lang);
++        assert_eq!(t("oinap.viewOnly", "kz"), "Тек көру");
 +        assert_eq!(t("oinap.viewOnly", "en"), "View only");
 +        assert_eq!(t("oinap.viewOnly", "de"), "Только просмотр");
++        assert!(!t("doc_mac_permission", "en").contains("rustdesk.com"));
++        assert!(!t("doc_fix_wayland", "en").contains("rustdesk.com"));
 +        // Only the About line names upstream.
 +        assert_eq!(t("oinap.about.basedOn", "en"), "Based on RustDesk");
 +    }
@@ -4928,6 +5031,28 @@ index 0f03b269643afdec3734bf49d99e08c4fad0638b..ef286e0d4113a465eb8282f1a2568116
      #[test]
      fn test_resolve_lang_forces_english_for_cjk_locale_when_target_disables_cjk() {
          use super::resolve_lang as f;
+diff --git a/src/lang/en.rs b/src/lang/en.rs
+index 306ee6aca34bfbc93db1ade1e91765bb7d6b02bf..66a6dd699e2512f691558ba9aebb5b3e17702ca7 100644
+--- a/src/lang/en.rs
++++ b/src/lang/en.rs
+@@ -89,7 +89,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
+         ("android_version_audio_tip", "The current Android version does not support audio capture, please upgrade to Android 10 or higher."),
+         ("android_start_service_tip", "Tap [Start service] or enable [Screen capture] permission to start the screen sharing service."),
+         ("android_permission_may_not_change_tip", "Permissions for established connections may not be changed instantly until reconnected."),
+-        ("doc_mac_permission", "https://rustdesk.com/docs/en/client/mac/#enable-permissions"),
++        ("doc_mac_permission", "https://github.com/kzaibot-sys/oinap-remote"),
+         ("Ignore Battery Optimizations", "Ignore battery optimizations"),
+         ("android_open_battery_optimizations_tip", "If you want to disable this feature, please go to the next RustDesk application settings page, find and enter [Battery], Uncheck [Unrestricted]"),
+         ("remote_restarting_tip", "Remote device is restarting, please close this message box and reconnect with permanent password after a while"),
+@@ -186,7 +186,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
+         ("Connection failed due to inactivity", "Automatically disconnected due to inactivity"),
+         ("upgrade_rustdesk_server_pro_to_{}_tip", "Please upgrade RustDesk Server Pro to version {} or newer!"),
+         ("pull_group_failed_tip", "Failed to refresh group"),
+-        ("doc_fix_wayland", "https://rustdesk.com/docs/en/client/linux/#x11-required"),
++        ("doc_fix_wayland", "https://github.com/kzaibot-sys/oinap-remote"),
+         ("display_is_plugged_out_msg", "The display is plugged out, switch to the first display."),
+         ("id_input_tip", "You can input an ID, a direct IP, or a domain with a port (<domain>:<port>).\nIf you want to access a device on another server, please append the server address (<id>@<server_address>?key=<key_value>), for example,\n9123456234@192.168.16.1:21117?key=5Qbwsde3unUcJBtrx9ZkvUmwFNoExHzpryHuPUdqlWM=.\nIf you want to access a device on a public server, please input \"<id>@public\", the key is not needed for public server.\n\nIf you want to force the use of a relay connection on the first connection, add \"/r\" at the end of the ID, for example, \"9123456234/r\"."),
+         ("privacy_mode_impl_mag_tip", "Mode 1"),
 diff --git a/src/tray.rs b/src/tray.rs
 index 50e2de05be1f6102967702d94da8fc857f1dc9f6..b7b870937557b984116258049720e84194c990d9 100644
 --- a/src/tray.rs

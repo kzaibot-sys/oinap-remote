@@ -6,5 +6,7 @@
   "oinap.openFromAdmin": "Oinap әкімшілігінен ашыңыз: зал → компьютер → «Қосылу»",
   "oinap.about.source": "Бастапқы код (AGPL-3.0)",
   "oinap.about.basedOn": "RustDesk негізінде",
-  "oinap.update.installed": "{0} нұсқасына жаңартылды"
+  "oinap.update.installed": "{0} нұсқасына жаңартылды",
+  "oinap.about.license": "Лицензия",
+  "oinap.about.fontLicense": "Golos Text қаріп лицензиясы (OFL-1.1)"
 }

@@ -124,6 +124,25 @@ mod tests {
     }
 
     #[test]
+    fn about_window_licence_keys() {
+        assert_eq!(tr("oinap.about.license", "ru"), Some("Лицензия"));
+        assert_eq!(tr("oinap.about.license", "kk"), Some("Лицензия"));
+        assert_eq!(tr("oinap.about.license", "en"), Some("License"));
+        assert_eq!(
+            tr("oinap.about.fontLicense", "ru"),
+            Some("Лицензия шрифта Golos Text (OFL-1.1)")
+        );
+        assert_eq!(
+            tr("oinap.about.fontLicense", "kk"),
+            Some("Golos Text қаріп лицензиясы (OFL-1.1)")
+        );
+        assert_eq!(
+            tr("oinap.about.fontLicense", "en"),
+            Some("Golos Text font licence (OFL-1.1)")
+        );
+    }
+
+    #[test]
     fn brand_replaces_rustdesk_everywhere() {
         assert_eq!(brand("About RustDesk"), "About Oinap Remote");
         assert_eq!(

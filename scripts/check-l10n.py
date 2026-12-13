@@ -3,7 +3,7 @@
 
     python3 -I scripts/check-l10n.py [lang-dir]     (default: overlay/libs/oinap/lang)
 
-Errors (exit 1): the three files do not have identical keys, an empty value, an exclamation mark,
+Errors (exit 1): a duplicate key in a file, the three files do not have identical keys, an empty value, an exclamation mark,
 a banned phrase (Добро пожаловать, Упс). A Kazakh string more than 40 % longer than the Russian
 one is only a warning for the editor: it may not fit the control. Exit 0 otherwise.
 """
@@ -16,12 +16,25 @@ BANNED = ("добро пожаловать", "упс", "ой!", "welcome", "oops
 KK_OVER_RU = 1.4
 
 
+class DuplicateKey(ValueError):
+    pass
+
+
+def no_duplicates(pairs):
+    seen = {}
+    for key, value in pairs:
+        if key in seen:
+            raise DuplicateKey(f"duplicate key {key}")
+        seen[key] = value
+    return seen
+
+
 def load(directory):
     tables = {}
     for lang in LANGS:
         path = directory / f"{lang}.json"
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
+            data = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=no_duplicates)
         except (OSError, ValueError) as err:
             sys.exit(f"check-l10n: {path}: {err}")
         if not isinstance(data, dict):

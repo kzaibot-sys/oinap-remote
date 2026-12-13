@@ -6,5 +6,7 @@
   "oinap.openFromAdmin": "Откройте ПК из админки Oinap: зал → ПК → «Подключиться»",
   "oinap.about.source": "Исходный код (AGPL-3.0)",
   "oinap.about.basedOn": "Основано на RustDesk",
-  "oinap.update.installed": "Обновлено до {0}"
+  "oinap.update.installed": "Обновлено до {0}",
+  "oinap.about.license": "Лицензия",
+  "oinap.about.fontLicense": "Лицензия шрифта Golos Text (OFL-1.1)"
 }
