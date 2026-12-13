@@ -290,8 +290,8 @@ pub struct Prepare {
 }
 
 impl Prepare {
-    /// Prepares the session of partner `id`; `my_name` and `label` are kept only when
-    /// `trusted_link`. A full registry drops its oldest entry; it never refuses.
+    /// Prepares the session of partner `id`; `label` is kept only when
+    /// `trusted_link` (`my_name` is kept for every link). A full registry drops its oldest entry; it never refuses.
     pub fn prepare(
         &mut self,
         now: Instant,
@@ -310,11 +310,9 @@ impl Prepare {
                 self.map.remove(&oldest);
             }
         }
-        let (my_name, label) = if trusted_link {
-            (my_name, label)
-        } else {
-            (None, None)
-        };
+        // `my_name` (staff and release id) is a claim anyone with the station password can make
+        // anyway, so every link keeps it; only the tab label needs the user's own secret.
+        let label = if trusted_link { label } else { None };
         self.map.insert(
             id.to_owned(),
             Prepared {
@@ -364,6 +362,17 @@ pub fn trusted(link_token: &str, expected: &str) -> bool {
         return false;
     }
     a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+/// A session made from another session of the same partner through its connection token
+/// (Transfer file, Terminal, TCP tunnel) keeps the source's one-shot mark, `my_name` and label, so
+/// the link's password is still never saved and the station still sees the release id.
+pub fn inherit(own: Taken, source: Taken) -> Taken {
+    Taken {
+        one_shot: own.one_shot || source.one_shot,
+        my_name: source.my_name.or(own.my_name),
+        label: source.label.or(own.label),
+    }
 }
 
 /// Prepares the session of partner `id` before it is created. `false`: nothing was prepared
@@ -672,7 +681,7 @@ mod tests {
     }
 
     #[test]
-    fn an_untrusted_link_keeps_no_name_and_no_label_but_its_password_is_one_shot() {
+    fn an_untrusted_link_keeps_its_name_but_no_label_and_its_password_is_one_shot() {
         let mut r = Prepare::default();
         let t0 = Instant::now();
         r.prepare(
@@ -686,10 +695,47 @@ mod tests {
             r.take(t0, "o2"),
             Taken {
                 one_shot: true,
-                my_name: None,
+                my_name: Some("A · oinap:x".into()),
                 label: None
             }
         );
+    }
+
+    #[test]
+    fn a_derived_session_inherits_one_shot_name_and_label_of_its_source() {
+        let source = Taken {
+            one_shot: true,
+            my_name: Some("A · oinap:x".into()),
+            label: Some("ПК 07".into()),
+        };
+        // Transfer file, Terminal, TCP tunnel: a new session of the same partner, nothing prepared.
+        let derived = inherit(Taken::default(), source.clone());
+        assert_eq!(derived, source);
+        assert!(!may_save_password(derived.one_shot));
+    }
+
+    #[test]
+    fn inheriting_never_clears_one_shot_and_prefers_the_sources_names() {
+        let own = Taken {
+            one_shot: true,
+            my_name: Some("own".into()),
+            label: None,
+        };
+        let d = inherit(own, Taken::default());
+        assert!(d.one_shot, "one-shot stays when the source had none");
+        assert_eq!(d.my_name.as_deref(), Some("own"));
+        let d = inherit(
+            Taken {
+                my_name: Some("own".into()),
+                ..Taken::default()
+            },
+            Taken {
+                my_name: Some("src".into()),
+                ..Taken::default()
+            },
+        );
+        assert_eq!(d.my_name.as_deref(), Some("src"));
+        assert!(!d.one_shot);
     }
 
     #[test]

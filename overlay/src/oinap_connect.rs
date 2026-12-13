@@ -8,7 +8,7 @@
 //!
 //! A link made here carries the user's link secret (`oinap-link-token` in the user's config
 //! directory). A link from a browser page cannot know it: such a link still opens the PC, but its
-//! label, staff name and release id are dropped ([`prepare`]).
+//! label is dropped; the staff name and release id are kept ([`prepare`]).
 
 use hbb_common::{config::Config, log};
 use std::fs;
@@ -68,8 +68,6 @@ pub fn run() -> Option<crate::core_main::CoreMainAction> {
         Ok(Next::Done) => None,
         Ok(Next::OpenHere { uri }) => {
             std::env::set_var(BOOT_URI_ENV, uri);
-            // This process is the interactive window: it looks for updates too.
-            crate::oinap_update::start_for_ui(&[]);
             Some(CoreMainAction::StartUi(Vec::new()))
         }
         Err(err) => fail(err.reason()),
@@ -77,7 +75,7 @@ pub fn run() -> Option<crate::core_main::CoreMainAction> {
 }
 
 /// Before a link's session is created (Dart, synchronously): its password becomes one-shot, and
-/// `my_name` and `label` are kept in memory when the link carried the user's secret. `false`: the
+/// `my_name` is kept in memory for every link, `label` only when the link carried the user's secret. `false`: the
 /// connection must not be made.
 pub fn prepare(id: &str, my_name: &str, label: &str, token: &str) -> bool {
     let expected = read_token().unwrap_or_default();

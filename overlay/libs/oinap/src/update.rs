@@ -487,6 +487,23 @@ pub fn may_start(args: &[String], elevated: bool) -> bool {
     }
 }
 
+/// Whether this process was started for a link: it has an `oinap-remote://` argument, or the
+/// link was handed over in its environment (`--oinap-connect`, `boot_link`). Its first
+/// connection is about to open, so nothing may be installed until that connection has closed.
+pub fn started_for_link(args: &[String], boot_link: bool) -> bool {
+    boot_link
+        || args.iter().any(|a| {
+            a.get(..crate::options::uri_prefix().len())
+                .is_some_and(|head| head.eq_ignore_ascii_case(crate::options::uri_prefix()))
+        })
+}
+
+/// Whether a downloaded update may be installed right now. Only when no connection is open in
+/// this (main window) process and no link is waiting to open one; never forced.
+pub fn may_install_now(started_for_link: bool, has_open_connections: bool) -> bool {
+    !started_for_link && !has_open_connections
+}
+
 /// Windows `FILE_ATTRIBUTE_REPARSE_POINT` (junctions and symbolic links).
 #[cfg(windows)]
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
@@ -1183,6 +1200,17 @@ mod tests {
     #[test]
     fn an_elevated_process_never_updates() {
         assert!(!may_start(&args(&[]), true));
+        assert!(may_install_now(false, false));
+        assert!(!may_install_now(false, true), "never with open connections");
+        assert!(!may_install_now(true, false), "not while a link is opening");
+        assert!(!may_install_now(true, true));
+        assert!(!started_for_link(&args(&[]), false));
+        assert!(started_for_link(&args(&[]), true));
+        assert!(started_for_link(
+            &args(&["Oinap-Remote://connect?id=1"]),
+            false
+        ));
+        assert!(!started_for_link(&args(&["--server"]), false));
         assert!(!may_start(
             &args(&["oinap-remote://connect?id=oq37kpgczt&pw=x"]),
             true

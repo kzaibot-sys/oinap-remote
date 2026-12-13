@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Oinap <dev@oinap.kz>
 Date: Sun, 13 Dec 2026 17:01:11 +0100
-Subject: [PATCH 9/9] oinap: admin self-update from a signed manifest
+Subject: [PATCH 09/10] oinap: admin self-update from a signed manifest
 
 The admin client checks the Oinap release endpoint at start and every 6 hours, verifies the
 ed25519 signature over the manifest before reading it, downloads the installer to a .part file,

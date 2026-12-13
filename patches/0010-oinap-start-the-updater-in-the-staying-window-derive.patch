@@ -1,0 +1,117 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Oinap <dev@oinap.kz>
+Date: Sun, 13 Dec 2026 17:19:21 +0100
+Subject: [PATCH 10/10] oinap: start the updater in the staying window, derived
+ sessions inherit one-shot
+
+
+diff --git a/flutter/lib/main.dart b/flutter/lib/main.dart
+index c2192b146ca4323ccab086489ddf345089899ac2..6dff9069586f70c863bf7ef411779b547460a8f2 100644
+--- a/flutter/lib/main.dart
++++ b/flutter/lib/main.dart
+@@ -172,6 +172,9 @@ void runMainApp(bool startService) async {
+     windowManager.setTitle(getWindowName());
+     // Do not use `windowManager.setResizable()` here.
+     setResizable(!bind.isIncomingOnly());
++    // Oinap Remote admin: the updater starts here, in the window that stays, after the start link
++    // has been handled; never in a process that handed its link on.
++    if (bind.isOutgoingOnly()) bind.mainOinapStartUpdater();
+   });
+ }
+ 
+diff --git a/src/client.rs b/src/client.rs
+index edfc55ed0efefe49bf19b575396076dc52254356..93435d5b29e5e7bd4b166143313b468aa51bdd7c 100644
+--- a/src/client.rs
++++ b/src/client.rs
+@@ -2833,6 +2833,17 @@ struct ConnToken {
+     password: Vec<u8>,
+     password_source: PasswordSource,
+     session_id: u64,
++    /// Oinap Remote: a session made from this one (Transfer file, Terminal, TCP tunnel) keeps the
++    /// one-shot mark, `my_name` and label of a link's session (`oinap::connect::inherit`).
++    #[cfg(feature = "oinap")]
++    #[serde(default)]
++    oinap_one_shot: bool,
++    #[cfg(feature = "oinap")]
++    #[serde(default)]
++    oinap_my_name: Option<String>,
++    #[cfg(feature = "oinap")]
++    #[serde(default)]
++    oinap_label: Option<String>,
+ }
+ 
+ /// Login config handler for [`Client`].
+@@ -3008,6 +3019,25 @@ impl LoginConfigHandler {
+             sid = token.session_id;
+             self.password = token.password; // use as last password
+             self.password_source = token.password_source;
++            #[cfg(feature = "oinap")]
++            {
++                let own = oinap::connect::Taken {
++                    one_shot: self.oinap_one_shot,
++                    my_name: self.oinap_my_name.take(),
++                    label: self.oinap_label.take(),
++                };
++                let merged = oinap::connect::inherit(
++                    own,
++                    oinap::connect::Taken {
++                        one_shot: token.oinap_one_shot,
++                        my_name: token.oinap_my_name,
++                        label: token.oinap_label,
++                    },
++                );
++                self.oinap_one_shot = merged.one_shot;
++                self.oinap_my_name = merged.my_name;
++                self.oinap_label = merged.label;
++            }
+         }
+         if sid == 0 {
+             sid = rand::random();
+@@ -4004,6 +4034,12 @@ impl LoginConfigHandler {
+             password: self.password.clone(),
+             password_source: self.password_source.clone(),
+             session_id: self.session_id,
++            #[cfg(feature = "oinap")]
++            oinap_one_shot: self.oinap_one_shot,
++            #[cfg(feature = "oinap")]
++            oinap_my_name: self.oinap_my_name.clone(),
++            #[cfg(feature = "oinap")]
++            oinap_label: self.oinap_label.clone(),
+         })
+         .ok()
+     }
+diff --git a/src/core_main.rs b/src/core_main.rs
+index 4d5257157ac14005d95860a84089284be11ffe4a..7e075b238f31fc93961f44dc35b77dc0f8f1002d 100644
+--- a/src/core_main.rs
++++ b/src/core_main.rs
+@@ -162,11 +162,6 @@ pub fn core_main() -> Option<CoreMainAction> {
+     if _is_flutter_invoke_new_connection {
+         return core_main_invoke_new_connection(std::env::args()).map(CoreMainAction::StartUi);
+     }
+-    // Oinap Remote admin: look for a signed update at start and every 6 hours (`src/oinap_update.rs`).
+-    // Only the interactive window does (`oinap::update::may_start`): never `--service`, `--server`,
+-    // `--cm`, `--oinap-*` or another helper mode, and never with administrator rights.
+-    #[cfg(all(feature = "oinap-admin", feature = "flutter"))]
+-    crate::oinap_update::start_for_ui(&std::env::args().skip(1).collect::<Vec<_>>());
+     let click_setup = cfg!(windows) && args.is_empty() && crate::common::is_setup(&arg_exe);
+     if click_setup && !config::is_disable_installation() {
+         args.push("--install".to_owned());
+diff --git a/src/flutter_ffi.rs b/src/flutter_ffi.rs
+index 8f31c266a9ef18adcd480b8635b99c4af0aa5298..c596215d6d1da35133411a263622d3f0b196d41e 100644
+--- a/src/flutter_ffi.rs
++++ b/src/flutter_ffi.rs
+@@ -1297,6 +1297,14 @@ pub fn main_oinap_updated_to() -> SyncReturn<String> {
+     SyncReturn(crate::oinap_update::updated_to())
+ }
+ 
++/// Oinap Remote: the main window starts the update checker once it stays (a process that handed
++/// its link to a running window exits before this). Install waits until no connection is open.
++#[cfg(feature = "oinap")]
++pub fn main_oinap_start_updater() -> SyncReturn<bool> {
++    crate::oinap_update::start_for_ui(&std::env::args().skip(1).collect::<Vec<_>>());
++    SyncReturn(true)
++}
++
+ /// Oinap Remote: installs a downloaded update when no connection is open (the last window closes).
+ #[cfg(feature = "oinap")]
+ pub fn main_oinap_install_pending() -> SyncReturn<bool> {

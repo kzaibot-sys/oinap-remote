@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Oinap <dev@oinap.kz>
 Date: Sun, 13 Dec 2026 11:17:50 +0100
-Subject: [PATCH 5/9] oinap: station hardening
+Subject: [PATCH 05/10] oinap: station hardening
 
 Station flavor (feature oinap-station), against the player at the club PC:
 - main IPC (src/ipc.rs start_with_listener): the client is identified once per

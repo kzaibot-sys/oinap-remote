@@ -8,3 +8,4 @@
 0007-oinap-flutter-branding-and-strings.patch
 0008-oinap-admin-connect-link-and-one-shot-passwords.patch
 0009-oinap-admin-self-update-from-a-signed-manifest.patch
+0010-oinap-start-the-updater-in-the-staying-window-derive.patch

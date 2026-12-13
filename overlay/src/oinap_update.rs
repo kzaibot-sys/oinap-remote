@@ -13,7 +13,8 @@ use hbb_common::{
     log, ResultType,
 };
 use oinap::update::{
-    check_channel, check_file, create_exclusive, file_url, installed_note, may_install, may_start,
+    check_channel, check_file, create_exclusive, file_url, installed_note, may_install,
+    may_install_now, may_start, started_for_link,
     msi_file_name, msi_name_matches, parse_admin_manifest, plain_dir, release_url, AdminManifest,
     SignedPayload, TrustedKeys, CHECK_INTERVAL_SECS, DEFAULT_CHANNEL, MAX_PAYLOAD_BYTES,
     RUNNING_VERSION,
@@ -22,7 +23,10 @@ use std::{
     fs,
     io::{Read, Write},
     path::PathBuf,
-    sync::Mutex,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex,
+    },
     time::Duration,
 };
 
@@ -68,24 +72,44 @@ fn update_dir() -> ResultType<PathBuf> {
     Ok(dir)
 }
 
-/// Starts the checker in the interactive admin window only: `args` are this process's arguments
-/// (`oinap::update::may_start`). The service, the server, the connection manager, `--oinap-*`
-/// commands, every other helper mode and any process with administrator rights do nothing.
+/// Set once the checker runs in this process: only that process may install on exit.
+static STARTED: AtomicBool = AtomicBool::new(false);
+/// This process was started for a link (see [`started_for_link`]): its first connection is about
+/// to open, so installing waits until the last window closes.
+static FOR_LINK: AtomicBool = AtomicBool::new(false);
+
+/// Starts the checker from the main window, after it has decided whether it hands the start link
+/// on (the Flutter side calls this only in the process that stays). `args` are this process's
+/// arguments (`oinap::update::may_start`). The service, the server, the connection manager,
+/// `--oinap-*` commands, every other helper mode and any process with administrator rights do
+/// nothing. A process that hands a link to a running window never gets here.
 pub fn start_for_ui(args: &[String]) {
-    if may_start(args, elevated()) {
-        start();
+    if !may_start(args, elevated()) || STARTED.swap(true, Ordering::SeqCst) {
+        return;
     }
+    FOR_LINK.store(
+        started_for_link(args, std::env::var_os(oinap::connect::BOOT_URI_ENV).is_some()),
+        Ordering::SeqCst,
+    );
+    start();
 }
 
-/// Checks at start and every 6 hours, on its own thread. Never shows anything.
+/// True when an installer may start now: no open connection in this process and no link opening.
+fn idle_now() -> bool {
+    may_install_now(
+        FOR_LINK.load(Ordering::SeqCst),
+        !crate::updater::has_no_active_conns(),
+    )
+}
+
+/// Checks at start and every 6 hours, on its own thread. Never shows anything. An installer
+/// started here waits for [`idle_now`]; it is never forced.
 fn start() {
     let spawned = std::thread::Builder::new()
         .name("oinap-update".to_owned())
         .spawn(|| loop {
             remove_stale_parts();
-            // Whatever a previous run downloaded goes first; the window has just opened, so no
-            // connection can be running yet.
-            install_pending(true);
+            install_pending(idle_now());
             if let Err(err) = check_once() {
                 log::warn!("oinap update: {err}");
             }
@@ -288,8 +312,12 @@ fn run_installer(manifest: &AdminManifest, _msi: &std::path::Path) {
 }
 
 /// When the last window closes: installs a downloaded update if no connection is open.
+/// Only in the process that runs the checker (the main window); the link of a process started for
+/// one has been closed by then, so it counts as idle too.
 pub fn install_on_exit() {
-    install_pending(crate::updater::has_no_active_conns());
+    if STARTED.load(Ordering::SeqCst) {
+        install_pending(crate::updater::has_no_active_conns());
+    }
 }
 
 /// The version the About window reports as just installed, or empty.
