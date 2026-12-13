@@ -81,6 +81,15 @@ pub fn ipc_request_allowed(f: Flavor, peer: IpcPeer, req: IpcRequest<'_>) -> boo
     }
 }
 
+/// Whether the main IPC server handles one of the agent's requests (`Data::Oinap`: the status
+/// report, closing every connection, setting the control password). Only on a station, only from
+/// SYSTEM or an elevated administrator, identified from the client's process token. Setting the
+/// control password this way is the one bypass of the pinned `disable-change-permanent-password`;
+/// no other path (UI, `--password`, `Config(("permanent-password", …))`) gets it.
+pub fn agent_request_allowed(f: Flavor, peer: IpcPeer) -> bool {
+    f == Flavor::Station && matches!(peer, IpcPeer::System | IpcPeer::Administrators)
+}
+
 /// Whether the service's `_service` pipe (Windows) handles a client `peer` that upstream's
 /// session check `session_scoped_ok` accepted. That pipe takes `Close` (stops the service), `SAS`
 /// and `UserSid` (moves the server to another session); upstream lets any process in the active
@@ -156,6 +165,28 @@ mod tests {
                 "{f:?} {upstream} {peer:?}"
             );
         }
+    }
+
+    #[test]
+    fn agent_requests_only_from_system_or_admins_on_a_station() {
+        use IpcPeer::*;
+        let table = [
+            (Flavor::Station, System, true),
+            (Flavor::Station, Administrators, true),
+            (Flavor::Station, User, false),
+            (Flavor::Admin, System, false),
+            (Flavor::Admin, Administrators, false),
+            (Flavor::Admin, User, false),
+        ];
+        for (f, peer, allowed) in table {
+            assert_eq!(agent_request_allowed(f, peer), allowed, "{f:?} {peer:?}");
+        }
+        // The guard drops it for a station user before it gets that far, too.
+        assert!(!ipc_request_allowed(
+            Flavor::Station,
+            User,
+            IpcRequest::Other
+        ));
     }
 
     #[test]

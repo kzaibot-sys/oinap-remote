@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Oinap <dev@oinap.kz>
 Date: Sun, 13 Dec 2026 09:38:53 +0100
-Subject: [PATCH 3/5] oinap: identity and builtin options
+Subject: [PATCH 3/6] oinap: identity and builtin options
 
 Under feature oinap:
 - APP_NAME/ORG from libs/oinap ("OinapRemote", "kz.oinap");

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Oinap <dev@oinap.kz>
 Date: Sun, 13 Dec 2026 11:17:50 +0100
-Subject: [PATCH 5/5] oinap: station hardening
+Subject: [PATCH 5/6] oinap: station hardening
 
 Station flavor (feature oinap-station), against the player at the club PC:
 - main IPC (src/ipc.rs start_with_listener): the client is identified once per
@@ -24,7 +24,10 @@ Station flavor (feature oinap-station), against the player at the club PC:
   --cm exits too. Agent commands get exact shapes when their handlers land;
 - --service-control (handled in main.rs before core_main in the build
   without flutter) runs only for an administrator or SYSTEM
-  (oinap::station::service_control_allowed);
+  (oinap::station::service_control_allowed); the Flutter runner, which
+  handles it in flutter/windows/runner/service_control.h before loading the
+  library, applies the same token rule (elevated or LocalSystem, else
+  ERROR_ACCESS_DENIED) in every build;
 - the service's _service pipe (Close, SAS, UserSid) takes only SYSTEM and
   elevated administrators (oinap::ipc_guard::service_pipe_allowed), not any
   process in the active session;
@@ -32,6 +35,60 @@ Station flavor (feature oinap-station), against the player at the club PC:
   shortcuts, no URI scheme, no remote printer, no virtual display driver;
   the inbound firewall rule gets remoteip=localsubnet.
 
+diff --git a/flutter/windows/runner/service_control.h b/flutter/windows/runner/service_control.h
+index 787c36c7e6bcd4ff28a522157f5fc3c63b042899..f670edafdcdd17ae9524cd5044a8939ea1adde97 100644
+--- a/flutter/windows/runner/service_control.h
++++ b/flutter/windows/runner/service_control.h
+@@ -150,6 +150,38 @@ inline DWORD RunCommand(int count, wchar_t** args) {
+   return ERROR_BAD_ARGUMENTS;
+ }
+ 
++// Oinap Remote: whether this process may control services: it runs as LocalSystem or with an
++// elevated token (an administrator), the rule the Rust side applies on the station
++// (oinap::station::service_control_allowed). A token that cannot be read counts as no. The
++// Service Control Manager refuses standard users anyway; this keeps them from reaching it.
++inline bool CallerMayControlServices() {
++  HANDLE token = nullptr;
++  if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) {
++    return false;
++  }
++  bool allowed = false;
++  TOKEN_ELEVATION elevation{};
++  DWORD size = 0;
++  if (GetTokenInformation(token, TokenElevation, &elevation, sizeof(elevation),
++                          &size) &&
++      elevation.TokenIsElevated) {
++    allowed = true;
++  }
++  if (!allowed) {
++    DWORD needed = 0;
++    GetTokenInformation(token, TokenUser, nullptr, 0, &needed);
++    if (needed > 0) {
++      auto buffer = std::make_unique<BYTE[]>(needed);
++      if (GetTokenInformation(token, TokenUser, buffer.get(), needed, &needed)) {
++        const auto* user = reinterpret_cast<const TOKEN_USER*>(buffer.get());
++        allowed = IsWellKnownSid(user->User.Sid, WinLocalSystemSid) != FALSE;
++      }
++    }
++  }
++  CloseHandle(token);
++  return allowed;
++}
++
+ // Keep these commands in the existing runner so installation/removal can control
+ // services before loading librustdesk.dll or initializing the UI. A Rust-side
+ // handler would first require that DLL to load. The header-only implementation
+@@ -163,6 +195,10 @@ inline std::optional<DWORD> HandleCommand(const wchar_t* command_line) {
+        arguments[option.size()] != L'\t')) {
+     return std::nullopt;
+   }
++  // Oinap Remote: only an administrator or LocalSystem gets past this point.
++  if (!CallerMayControlServices()) {
++    return ERROR_ACCESS_DENIED;
++  }
+   int count = 0;
+   wchar_t** args = CommandLineToArgvW(GetCommandLineW(), &count);
+   if (!args) {
 diff --git a/src/core_main.rs b/src/core_main.rs
 index 25d2085dec6ee6acfaf5023e2c1319cfee849ffe..906f42235943ccd0f1d72a172542c9429dbc1ad5 100644
 --- a/src/core_main.rs

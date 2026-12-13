@@ -202,9 +202,30 @@ Global Constraints.
   `peer_from_token`). Канал принимает `Close` (останавливает службу), `SAS`, `UserSid`. Сама
   `is_allowed_windows_session_scoped_peer` не меняется: её же зовёт проверка главного канала, а там пользовательский CM
   должен проходить (его запросы фильтрует `oinap_ipc_allowed`).
-- Не сделано, Task 5: запись пароля управления через IPC упирается в `disable-change-permanent-password=Y`
-  (`Config::set_permanent_password` сам отказывает). Для `--oinap-apply` нужен обход этого запрета только для
-  `System`/`Administrators` (теперь их отличает охранник).
+- ~~Не сделано, Task 5: запись пароля управления через IPC упирается в `disable-change-permanent-password=Y`.~~
+  Сделано в Task 5, ниже.
+
+**Сделано (Task 5, патч `oinap: station cli and events`, `src/ipc.rs`, оверлей `src/oinap_cli.rs`):**
+
+- `ipc.rs:624` новый вариант `Data::Oinap(OinapIpc)` (`:634`: `Status`, `CloseAll`, `ControlPassword`, `Ack`;
+  `Debug` не печатает пароль). `:716`: после охранника запрос агента идёт в `:986` `oinap_agent_request`, который
+  ещё раз проверяет: только основной канал `""`, только станция, только `System`/`Administrators` по токену
+  клиента (`oinap::ipc_guard::agent_request_allowed`); иначе отбрасывается без ответа.
+- Пароль управления: `:1018` `oinap_set_control_password` → `trusted_devices/config.rs:255`
+  `oinap_set_control_password` (те же отзывы доверенных устройств, что у `set_password`) →
+  `hbb_common/src/config.rs:1500` `Config::oinap_set_control_password`. Это единственный путь мимо закреплённого
+  `disable-change-permanent-password`: `set_permanent_password` разделён на проверку запрета и
+  `set_permanent_password_unpinned` (`:1505`), UI, `--password` и `Config(("permanent-password", …))` по-прежнему
+  получают отказ. Пароль 16–64 печатных ASCII, пустой не принимается, равный паролю просмотра — отказ (`Ack(false)`).
+- Проверка совпадения с паролем просмотра (`config.rs:3173` `oinap_control_password_collides`) только читает:
+  отказ не создаёт соль (раньше `ensure_permanent_password_salt` до сравнения мог её создать в памяти). При пустой
+  соли пароля просмотра с ней быть не может (его запись создаёт соль через `get_salt`), сравнивать не с чем. Тест
+  `config::oinap_view_password_tests::control_password_collision_is_read_only`.
+- Клиентская сторона: `:1044` `ConnectionTmpl<ConnClient>::oinap_server_pid` (`GetNamedPipeServerProcessId`).
+  Команда агента до отправки чего-либо проверяет, что процесс-сервер канала — LocalSystem
+  (`platform::windows::is_process_running_as_system`: токен процесса, SID пользователя = SYSTEM). Иначе ничего не
+  отправляется, выход 6 и `{"v":1,"tamper":"ipc_server_not_system"}` в stdout. Это поверх проверки upstream в
+  `ipc/windows.rs` `ensure_server` (владелец и DACL канала).
 
 ## 6. Точки входа CLI (`src/core_main.rs`, `core_main()` на `:45`)
 
@@ -222,6 +243,7 @@ Global Constraints.
 
 **Решение (Task 4/8):** `--oinap-apply`, `--oinap-status`, `--oinap-close-all` добавляются в ту же цепочку `if`
 до ветки `--password`. `--update` в сборках `oinap` отключается (обновляет агент / самообновление «админ»).
+(Task 5: сделано иначе — сразу после `init_log`, см. ниже.)
 
 **Сделано (Task 4, fix round 1):** в начале `core_main` (`:51`) станция завершает процесс с кодом 0, если весь список
 аргументов не совпадает точно с одной из форм `oinap::station::LAUNCH_SHAPES` (`--service`, `--server`,
@@ -239,6 +261,70 @@ flutter: на станции `platform/windows.rs:4111` (`handle_service_control
 (`platform/windows.rs`): `C:\Program Files\Oinap\remote`, без ярлыков (рабочий стол, «Пуск», автозапуск трея,
 ярлык удаления в папке), без схемы URI, без принтера, без драйвера виртуального дисплея
 (`is_virtual_display_supported() == false`), входящее правило брандмауэра с `remoteip=localsubnet`.
+
+**Сделано (Task 5):** формы запуска станции (`oinap::station::LAUNCH_SHAPES`, точный argv, без префикса):
+
+| argv после exe | Токен | Отказ |
+|---|---|---|
+| `--service`, `--server`, `--check-hwcodec-config` | только LocalSystem | выход 0 |
+| `--silent-install`, `--uninstall` | LocalSystem или повышенный администратор | выход 0 |
+| `--cm`, `--get-id`, `--version` | кто угодно | — |
+| `--oinap-apply` | LocalSystem или повышенный администратор | выход **3** |
+| `--oinap-status` | только LocalSystem | выход **3** |
+| `--oinap-close-all` | только LocalSystem | выход **3** |
+
+Тесты: `station::tests::launch_decision_table`, `refused_agent_commands_exit_3_everything_else_0`,
+`agent_commands_have_exact_shapes`, `launch_gate_bypasses_are_refused` (`--oinap-apply --debug`,
+`--oinap-status --connect X`, `--cm --oinap-apply`, `--OINAP-APPLY`, `--oinap-apply=` и т. п.).
+`core_main.rs:52` выходит с кодом `oinap::station::launch_refusal` (3 для команды агента без прав, иначе 0);
+`:211` после `init_log` вызывает `crate::oinap_cli::run`.
+
+- `--silent-install` на станции опций не принимает: `--silent-install printer=1`, `--silent-install --debug` — это не
+  форма запуска, процесс молча выходит с кодом 0 и **ничего не ставит**. Агент передаёт только `--silent-install`
+  и проверяет результат по службе, а не по коду выхода.
+- Скрипт удаления upstream (`platform/windows.rs:1974`, `:1976`, `:1840`, `:3724`, `:4405`) вызывает
+  `"<exe>" --uninstall-cert`, `--uninstall-remote-printer`, `--uninstall-amyuni-idd`. На станции это не формы
+  запуска, они намеренно ничего не делают (выход 0): сертификата, принтера и драйвера виртуального дисплея станция
+  не ставит (раздел выше), удалять нечего.
+- Flutter-раннер (`flutter/windows/runner/main.cpp:27`) обрабатывает `--service-control` в
+  `service_control.h` до загрузки библиотеки, то есть до Rust-проверки. Теперь там та же проверка токена
+  (`service_control.h:157` `CallerMayControlServices`: повышенный токен или LocalSystem, иначе
+  `ERROR_ACCESS_DENIED`), во всех сборках: обычному пользователю менеджер служб и так отказывает.
+
+### Команды агента (контракт CLI станции, Task 5)
+
+Вызывает агент Oinap (служба под SYSTEM). Логика и коды выхода — `oinap::cli`, `oinap::apply`, `oinap::status`
+(тесты там); `src/oinap_cli.rs` только передаёт данные по основному каналу IPC. Вся команда укладывается в 10 с
+(`oinap::cli::DEADLINE_MS`).
+
+| Код | Значение |
+|---|---|
+| 0 | сделано |
+| 2 | stdin `--oinap-apply` не проходит `parse_apply` (больше 4 КиБ, не JSON, `v != 1`, ID не `^[a-z][a-z0-9_-]{5,15}$`, пароль не 16–64 печатных ASCII, пароли совпадают); канал не открывается |
+| 3 | токен не тот (решает шлюз запуска до всего остального) |
+| 4 | служба не ответила за 10 с |
+| 5 | (добавлено) станция ответила отказом (`N`) или ID не применился |
+| 6 | (добавлено) канал обслуживает не LocalSystem; ничего не отправлено, stdout `{"v":1,"tamper":"ipc_server_not_system"}` — агент шлёт событие `tamper` |
+
+- `--oinap-apply`: ID (только если отличается, `Config(("id", …))`, затем читается обратно), пароль просмотра
+  очищается, ставится пароль управления (`OinapIpc::ControlPassword`, ответ `Ack`), ставится пароль просмотра
+  (`Config(("oinap-view-password", …))`, ответ `Y`/`N`). Очистка сначала: ни один новый пароль не столкнётся со
+  старым на проверке «пароли разные».
+- `--oinap-status`: строка `{"v":1,"version","id","registered","connections":[…],"viewPasswordSet"}`.
+  `registered` = онлайн-состояние связи с hbbs `> 0` и ключ подтверждён; подключения — открытые записи журнала,
+  которые ещё есть в `AUTHED_CONNS`. `viewPasswordSet` (добавлено): `false` значит, что пароль просмотра пропал
+  (например, после смены соли), агент повторяет `--oinap-apply`.
+- `--oinap-close-all`: каждому авторизованному подключению `OinapIpc::CloseAll` (`connection.rs:1249`), оно
+  закрывается как по кнопке в CM; stdout `{"v":1,"closed":<n>}`.
+
+### Журнал подключений (Task 5)
+
+`%ProgramData%\Oinap\remote\events.jsonl` (`oinap::events`). `connection.rs:2045`: после проверки пароля и до
+`authorized = true` вызывается `:2853` `oinap_journal_connected`: строка `connected` дописывается и
+сбрасывается на диск (`sync_data`). Ошибка записи — вход отклонён с `oinap.err.auditUnavailable`. `on_close` (и
+drop соединения) пишет `disconnected` (`:2898`), ошибка только в лог. Перед строкой, с которой файл превысил бы
+1 МиБ, он переименовывается в `events.1.jsonl` (старый заменяется; если переименовать не удалось, строка всё равно
+пишется). `peerId` и `peerName` обрезаются до 256 символов, `rid` берётся из полного `my_name`.
 
 ## 7. Проверка обновлений upstream
 

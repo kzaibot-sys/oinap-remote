@@ -3,7 +3,7 @@ name = "oinap"
 version = "0.1.0"
 edition = "2021"
 license = "AGPL-3.0-only"
-description = "Oinap Remote additions to RustDesk: flavor, branding, server constants."
+description = "Oinap Remote additions to RustDesk: flavor, branding, station policy, agent commands, connection journal."
 publish = false
 build = "build.rs"
 
@@ -14,6 +14,5 @@ station = []
 admin = []
 
 [dependencies]
-
-[dev-dependencies]
+# JSON for the agent's commands and the connection journal (already in the upstream lock file).
 serde_json = "1"

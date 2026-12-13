@@ -4,3 +4,4 @@
 0003-oinap-identity-and-builtin-options.patch
 0004-oinap-view-and-control-passwords.patch
 0005-oinap-station-hardening.patch
+0006-oinap-station-cli-and-events.patch

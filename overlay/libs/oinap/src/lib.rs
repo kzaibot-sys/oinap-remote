@@ -34,6 +34,21 @@ pub mod ipc_guard;
 /// Station process and install policy (Task 4).
 pub mod station;
 
+/// `--oinap-apply` request (Task 5).
+pub mod apply;
+
+/// The agent's station commands and their exit codes (Task 5).
+pub mod cli;
+
+/// The connection journal, fail closed (Task 5).
+pub mod events;
+
+/// Release ID in the admin client's peer name (Task 5).
+pub mod rid;
+
+/// `--oinap-status` report (Task 5).
+pub mod status;
+
 /// ID/relay server and API endpoints, generated from `branding/server.toml`.
 pub mod server {
     include!(concat!(env!("OUT_DIR"), "/server.rs"));
@@ -140,9 +155,17 @@ mod tests {
         let v: Value =
             serde_json::from_str(include_str!("../tests/vectors/remote-v1.json")).unwrap();
         assert_eq!(v["v"], 1);
-        for section in ["id", "events", "apply", "uri", "manifest"] {
-            assert!(v[section].is_array(), "section {section} must be an array");
+        // Sections are objects of named vectors, referred to as `<section>.<name>`
+        // (`apply.valid`, `event.connected`, `uri.specialChars`, ...).
+        for section in [
+            "remoteId", "apply", "event", "status", "rid", "uri", "manifest",
+        ] {
+            assert!(
+                v[section].is_object(),
+                "section {section} must be an object"
+            );
         }
+        assert_eq!(v.as_object().unwrap().len(), 8, "v and seven sections");
     }
 
     #[test]

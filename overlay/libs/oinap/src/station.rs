@@ -24,11 +24,17 @@ pub enum Launch {
     GetId,
     /// `--version`: prints the version.
     Version,
+    /// `--oinap-apply`: the agent sets the ID and both passwords (stdin, [`crate::apply`]).
+    OinapApply,
+    /// `--oinap-status`: the agent reads the station's state ([`crate::status`]).
+    OinapStatus,
+    /// `--oinap-close-all`: the agent closes every connection.
+    OinapCloseAll,
 }
 
-/// The exact argument lists (after the executable) a station runs with. Agent commands
-/// (`--oinap-apply`, ...) are added here, each with its exact shape, when its handler lands
-/// (Task 5); there is no prefix match.
+/// The exact argument lists (after the executable) a station runs with. There is no prefix
+/// match: `--oinap-x` or `--oinap-apply --debug` is no command. `--silent-install` takes no
+/// options on the station; the agent passes none.
 pub const LAUNCH_SHAPES: &[(&[&str], Launch)] = &[
     (&["--service"], Launch::Service),
     (&["--server"], Launch::Server),
@@ -38,6 +44,9 @@ pub const LAUNCH_SHAPES: &[(&[&str], Launch)] = &[
     (&["--uninstall"], Launch::Uninstall),
     (&["--get-id"], Launch::GetId),
     (&["--version"], Launch::Version),
+    (&["--oinap-apply"], Launch::OinapApply),
+    (&["--oinap-status"], Launch::OinapStatus),
+    (&["--oinap-close-all"], Launch::OinapCloseAll),
 ];
 
 /// The command `args` (the arguments after the executable) start, if they are exactly one of
@@ -53,22 +62,48 @@ pub fn launch_command<S: AsRef<str>>(args: &[S]) -> Option<Launch> {
 impl Launch {
     /// Whether a process whose token is `token` may run this command. The service, the server
     /// and its encoder probe run only as LocalSystem (a player starting `--server` would get a
-    /// second, unprivileged server); install and uninstall need an administrator.
+    /// second, unprivileged server); install and uninstall need an administrator. Of the agent's
+    /// commands, `--oinap-apply` runs as LocalSystem or an elevated administrator (the plan's
+    /// contract), `--oinap-status` and `--oinap-close-all` only as LocalSystem (the agent).
     pub fn token_allowed(self, token: IpcPeer) -> bool {
         match self {
-            Launch::Service | Launch::Server | Launch::CheckHwcodec => token == IpcPeer::System,
-            Launch::SilentInstall | Launch::Uninstall => {
+            Launch::Service
+            | Launch::Server
+            | Launch::CheckHwcodec
+            | Launch::OinapStatus
+            | Launch::OinapCloseAll => token == IpcPeer::System,
+            Launch::SilentInstall | Launch::Uninstall | Launch::OinapApply => {
                 matches!(token, IpcPeer::System | IpcPeer::Administrators)
             }
             Launch::ConnectionManager | Launch::GetId | Launch::Version => true,
         }
     }
+
+    /// One of the agent's commands (`--oinap-*`), which report a refused token as exit code 3.
+    pub fn is_agent_command(self) -> bool {
+        matches!(
+            self,
+            Launch::OinapApply | Launch::OinapStatus | Launch::OinapCloseAll
+        )
+    }
 }
 
 /// Whether a station process started with `args` (after the executable) by a process whose
-/// token is `token` may run. `false`: it exits with code 0 before any window or IPC.
+/// token is `token` may run. `false`: it exits before any window or IPC, with
+/// [`launch_refusal`]'s code.
 pub fn launch_allowed<S: AsRef<str>>(args: &[S], token: IpcPeer) -> bool {
     launch_command(args).is_some_and(|launch| launch.token_allowed(token))
+}
+
+/// The exit code of a station process the launch gate stops, or `None` when it may run. An
+/// agent command whose token may not run it exits with [`crate::cli::EXIT_FORBIDDEN`] (3) so the
+/// agent can tell "no rights" from success; everything else exits silently with 0.
+pub fn launch_refusal<S: AsRef<str>>(args: &[S], token: IpcPeer) -> Option<i32> {
+    match launch_command(args) {
+        Some(launch) if launch.token_allowed(token) => None,
+        Some(launch) if launch.is_agent_command() => Some(crate::cli::EXIT_FORBIDDEN),
+        _ => Some(0),
+    }
 }
 
 /// Whether a station process that reaches the end of `core_main` without being dispatched may
@@ -148,8 +183,18 @@ mod tests {
             &["--silent-install", "--debug"],
             // No prefix match for agent commands, and service control is not a station command.
             &["--oinap-x"],
-            &["--oinap-apply"],
             &["--oinap-"],
+            &["--oinap"],
+            &["--oinap-apply", "--debug"],
+            &["--oinap-apply", "{\"v\":1}"],
+            &["--oinap-status", "--connect", "X"],
+            &["--oinap-close-all", "now"],
+            &["--oinap-apply", "--oinap-status"],
+            &["--cm", "--oinap-apply"],
+            &["--OINAP-APPLY"],
+            &["--oinap-apply "],
+            &["--oinap-apply="],
+            &["--oinap-status2"],
             &["--service-control"],
             &["--service-control", "remove", "Oinap Remote"],
             &["\"--service-control\""],
@@ -175,6 +220,9 @@ mod tests {
             (&["--cm"], true, true, true),
             (&["--get-id"], true, true, true),
             (&["--version"], true, true, true),
+            (&["--oinap-apply"], true, true, false),
+            (&["--oinap-status"], true, false, false),
+            (&["--oinap-close-all"], true, false, false),
         ];
         for (args, system, admins, user) in table {
             assert_eq!(launch_allowed(args, System), *system, "{args:?} System");
@@ -186,6 +234,61 @@ mod tests {
             assert_eq!(launch_allowed(args, User), *user, "{args:?} User");
         }
         assert_eq!(table.len(), LAUNCH_SHAPES.len());
+    }
+
+    #[test]
+    fn refused_agent_commands_exit_3_everything_else_0() {
+        use crate::cli::EXIT_FORBIDDEN;
+        use IpcPeer::*;
+        // (args, token, exit code; None = runs)
+        let table: &[(&[&str], IpcPeer, Option<i32>)] = &[
+            (&["--oinap-apply"], System, None),
+            (&["--oinap-apply"], Administrators, None),
+            (&["--oinap-apply"], User, Some(EXIT_FORBIDDEN)),
+            (&["--oinap-status"], System, None),
+            (&["--oinap-status"], Administrators, Some(EXIT_FORBIDDEN)),
+            (&["--oinap-status"], User, Some(EXIT_FORBIDDEN)),
+            (&["--oinap-close-all"], System, None),
+            (&["--oinap-close-all"], Administrators, Some(EXIT_FORBIDDEN)),
+            (&["--oinap-close-all"], User, Some(EXIT_FORBIDDEN)),
+            (&["--server"], User, Some(0)),
+            (&["--silent-install"], User, Some(0)),
+            (&["--cm"], User, None),
+            (&[], User, Some(0)),
+            (&["--oinap-apply", "--debug"], System, Some(0)),
+            (&["--oinap-x"], System, Some(0)),
+            (&["--password", "x"], System, Some(0)),
+        ];
+        for (args, token, code) in table {
+            assert_eq!(launch_refusal(args, *token), *code, "{args:?} {token:?}");
+            assert_eq!(
+                launch_allowed(args, *token),
+                code.is_none(),
+                "{args:?} {token:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn agent_commands_have_exact_shapes() {
+        for (flag, launch) in [
+            ("--oinap-apply", Launch::OinapApply),
+            ("--oinap-status", Launch::OinapStatus),
+            ("--oinap-close-all", Launch::OinapCloseAll),
+        ] {
+            assert_eq!(launch_command(&[flag]), Some(launch));
+            assert!(launch.is_agent_command());
+            assert_eq!(launch_command(&[flag, ""]), None);
+            assert_eq!(launch_command(&["", flag]), None);
+            assert!(!ui_allowed(&[flag]));
+        }
+        for (_, launch) in LAUNCH_SHAPES {
+            let agent = matches!(
+                launch,
+                Launch::OinapApply | Launch::OinapStatus | Launch::OinapCloseAll
+            );
+            assert_eq!(launch.is_agent_command(), agent, "{launch:?}");
+        }
     }
 
     #[test]

@@ -1,0 +1,412 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Oinap <dev@oinap.kz>
+Date: Sun, 13 Dec 2026 12:02:26 +0100
+Subject: [PATCH 6/6] oinap: station cli and events
+
+Station commands for the Oinap agent (a SYSTEM service) and the connection
+journal, fail closed. The logic is in libs/oinap (apply, cli, events, rid,
+status) and tested there; src/oinap_cli.rs (overlay) moves the data.
+
+- launch gate: --oinap-apply (LocalSystem or an elevated administrator),
+  --oinap-status and --oinap-close-all (LocalSystem only) are exact shapes in
+  oinap::station::LAUNCH_SHAPES; a refused agent command exits with 3, any
+  other refused start with 0 (oinap::station::launch_refusal). core_main
+  dispatches them after init_log (crate::oinap_cli::run).
+- --oinap-apply reads at most 4 KiB of stdin, oinap::apply::parse_apply
+  (exit 2), opens the main IPC pipe (exit 4 when nothing answers within 10 s)
+  and checks that the process serving it is LocalSystem
+  (GetNamedPipeServerProcessId, then its token) before anything is sent
+  (exit 6 and {"v":1,"tamper":"ipc_server_not_system"} on stdout). Then the ID
+  (only when it differs, read back), the view password cleared, the control
+  password, the view password; a refusal is exit 5.
+- the control password goes as Data::Oinap(OinapIpc::ControlPassword), handled
+  only on a station's main pipe for SYSTEM or an elevated administrator
+  (oinap::ipc_guard::agent_request_allowed, from the peer's process token). It
+  is the one path past the pinned disable-change-permanent-password
+  (Config::oinap_set_control_password, trusted devices revoked as for
+  set_password); 16-64 printable ASCII, never empty, never equal to the view
+  password.
+- --oinap-status prints the server's report: version, id, registered (online
+  state > 0 and key confirmed), the journal's open sessions that are still in
+  AUTHED_CONNS, and viewPasswordSet (so the agent re-applies after the view
+  password reads unset).
+- --oinap-close-all sends OinapIpc::CloseAll to every authorised connection,
+  which closes as when the connection manager closes it.
+- connection.rs: after the password check and before authorized = true the
+  login's `connected` line is appended to %ProgramData%\Oinap\remote\
+  events.jsonl and synced (oinap::events::Session). When that fails the login
+  is refused with oinap.err.auditUnavailable. on_close (and drop) writes
+  `disconnected`; a failure there is logged only.
+
+diff --git a/libs/hbb_common/src/config.rs b/libs/hbb_common/src/config.rs
+index 2d5dbb32ec0d9db96c92c224682abbb64841becb..2b962a1c45f04ce5cb6f249fafd6a983ca737e6b 100644
+--- a/libs/hbb_common/src/config.rs
++++ b/libs/hbb_common/src/config.rs
+@@ -1490,6 +1490,19 @@ impl Config {
+         if Self::is_disable_change_permanent_password() {
+             return false;
+         }
++        Self::set_permanent_password_unpinned(password)
++    }
++
++    /// Oinap Remote station: the control password the agent sets over IPC (SYSTEM or an
++    /// administrator, checked by the IPC server: `oinap::ipc_guard::agent_request_allowed`). The
++    /// one path past the pinned `disable-change-permanent-password`; never clears the password.
++    #[cfg(feature = "oinap")]
++    pub fn oinap_set_control_password(password: &str) -> bool {
++        !password.is_empty() && Self::set_permanent_password_unpinned(password)
++    }
++
++    /// `set_permanent_password` without the `disable-change-permanent-password` check.
++    fn set_permanent_password_unpinned(password: &str) -> bool {
+         let (preset_storage, preset_salt) = Self::get_preset_password_storage_and_salt();
+         if preset_permanent_password_storage_matches_plain(&preset_storage, &preset_salt, password)
+         {
+diff --git a/src/core_main.rs b/src/core_main.rs
+index 906f42235943ccd0f1d72a172542c9429dbc1ad5..18c459f8dfe335492ead3946c68e65b0c6da6e09 100644
+--- a/src/core_main.rs
++++ b/src/core_main.rs
+@@ -45,14 +45,15 @@ fn finish_macos_update(result: hbb_common::ResultType<()>) -> Option<CoreMainAct
+ pub fn core_main() -> Option<CoreMainAction> {
+     // Oinap Remote station: the player cannot open the program. Unless the whole argument list is
+     // exactly one of `oinap::station::LAUNCH_SHAPES` and this process's token may run it
+-    // (`--service`/`--server` only as LocalSystem), the process exits with code 0 before any
+-    // window or IPC. No arguments, extra arguments and flags later in argv all exit.
++    // (`--service`/`--server` only as LocalSystem), the process exits before any window or IPC:
++    // with code 0, or 3 for an agent command (`--oinap-*`) run without the rights it needs. No
++    // arguments, extra arguments and flags later in argv all exit.
+     #[cfg(feature = "oinap-station")]
+-    if !oinap::station::launch_allowed(
++    if let Some(code) = oinap::station::launch_refusal(
+         &std::env::args().skip(1).collect::<Vec<_>>(),
+         oinap_station_token(),
+     ) {
+-        std::process::exit(0);
++        std::process::exit(code);
+     }
+     // Before global_init: with drm its is_x11() can read Config (allow-drm-capture), and Config
+     // loads from a path named after the custom client's app name. global_init's first two steps
+@@ -203,6 +204,13 @@ pub fn core_main() -> Option<CoreMainAction> {
+         }
+     }
+     hbb_common::init_log(false, &log_name);
++    // Oinap Remote station: the agent's commands (`--oinap-apply`, `--oinap-status`,
++    // `--oinap-close-all`, `src/oinap_cli.rs`). The launch gate above checked the exact argument
++    // list and the token.
++    #[cfg(feature = "oinap-station")]
++    if let Some(code) = crate::oinap_cli::run(&args) {
++        std::process::exit(code);
++    }
+ 
+     // linux uni (url) go here.
+     #[cfg(all(target_os = "linux", feature = "flutter"))]
+diff --git a/src/ipc.rs b/src/ipc.rs
+index 472460d6788d8ef7853a1d84f90e4e50e6fd17d2..fa40309016ba73ca0455f48e1f58b3e470677e63 100644
+--- a/src/ipc.rs
++++ b/src/ipc.rs
+@@ -619,6 +619,36 @@ pub enum Data {
+         #[serde(default = "legacy_hot_measured")]
+         hot_measured: bool,
+     },
++    /// Oinap Remote: the agent's requests on the station's main pipe (`src/oinap_cli.rs`).
++    #[cfg(feature = "oinap")]
++    Oinap(OinapIpc),
++}
++
++/// Oinap Remote: the agent's requests (`--oinap-status`, `--oinap-close-all`, the control password
++/// of `--oinap-apply`) and their answers. The main IPC server handles them only on a station and
++/// only for SYSTEM or an elevated administrator (`oinap::ipc_guard::agent_request_allowed`).
++/// `CloseAll(None)` also goes from the server to each authorised connection to close it.
++#[cfg(feature = "oinap")]
++#[derive(Serialize, Deserialize, Clone)]
++#[serde(tag = "t", content = "c")]
++pub enum OinapIpc {
++    Status(Option<String>),
++    CloseAll(Option<usize>),
++    ControlPassword(String),
++    Ack(bool),
++}
++
++/// Never prints the control password.
++#[cfg(feature = "oinap")]
++impl std::fmt::Debug for OinapIpc {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        match self {
++            OinapIpc::Status(json) => f.debug_tuple("Status").field(json).finish(),
++            OinapIpc::CloseAll(n) => f.debug_tuple("CloseAll").field(n).finish(),
++            OinapIpc::ControlPassword(_) => f.write_str("ControlPassword(<redacted>)"),
++            OinapIpc::Ack(ok) => f.debug_tuple("Ack").field(ok).finish(),
++        }
++    }
+ }
+ 
+ /// The default for a `hot_measured` that is not on the wire at all; see the field's docs.
+@@ -680,6 +710,19 @@ pub(crate) async fn start_with_listener(postfix: &str, mut incoming: Incoming) {
+                                     if !oinap_ipc_allowed(oinap_peer, &postfix, &data) {
+                                         continue;
+                                     }
++                                    // Oinap Remote: the agent's requests, checked against the
++                                    // peer's token again in the handler.
++                                    #[cfg(feature = "oinap")]
++                                    if let Data::Oinap(request) = data {
++                                        oinap_agent_request(
++                                            oinap_peer,
++                                            &postfix,
++                                            request,
++                                            &mut stream,
++                                        )
++                                        .await;
++                                        continue;
++                                    }
+                                     // On Linux/macOS, the protected `_service` channel is used only for
+                                     // syncing config between root service and the active user process.
+                                     //
+@@ -936,6 +979,79 @@ fn oinap_ipc_request(data: &Data) -> oinap::ipc_guard::IpcRequest<'_> {
+     }
+ }
+ 
++/// Oinap Remote: one of the agent's requests (`Data::Oinap`). Only on the station's main pipe and
++/// only from SYSTEM or an elevated administrator (`oinap::ipc_guard::agent_request_allowed`);
++/// anything else is dropped without an answer.
++#[cfg(feature = "oinap")]
++async fn oinap_agent_request(
++    peer: oinap::ipc_guard::IpcPeer,
++    postfix: &str,
++    request: OinapIpc,
++    stream: &mut Connection,
++) {
++    if !postfix.is_empty() || !oinap::ipc_guard::agent_request_allowed(oinap::flavor(), peer) {
++        log::warn!(
++            "Dropped Oinap agent request from {:?}: postfix={}, {:?}",
++            peer,
++            postfix,
++            request
++        );
++        return;
++    }
++    let reply = match request {
++        OinapIpc::Status(None) => OinapIpc::Status(Some(crate::oinap_cli::status_json())),
++        OinapIpc::CloseAll(None) => {
++            OinapIpc::CloseAll(Some(crate::oinap_cli::close_all_connections()))
++        }
++        OinapIpc::ControlPassword(password) => {
++            OinapIpc::Ack(oinap_set_control_password(password).await)
++        }
++        _ => return,
++    };
++    allow_err!(stream.send(&Data::Oinap(reply)).await);
++}
++
++/// Oinap Remote: the control password from `--oinap-apply`, past the pinned
++/// `disable-change-permanent-password` (the caller checked the peer). Refused when it is not 16-64
++/// printable ASCII characters or equals the view password (`Config::set_permanent_password`).
++#[cfg(feature = "oinap")]
++async fn oinap_set_control_password(password: String) -> bool {
++    if !oinap::apply::password_acceptable(&password) {
++        log::warn!("Refused a control password that is not 16-64 printable ASCII characters");
++        return false;
++    }
++    let affected = crate::trusted_devices::config::oinap_changes_control_password(&password);
++    let result = crate::trusted_devices::config::update_auth(affected, move || {
++        crate::trusted_devices::config::oinap_set_control_password(&password)
++    })
++    .await;
++    match result {
++        Ok(updated) => {
++            log::info!("Control password set by the Oinap agent: {}", updated);
++            updated
++        }
++        Err(error) => {
++            log::error!("Control password change rejected: {error}");
++            false
++        }
++    }
++}
++
++/// Oinap Remote: the process serving this client pipe (`GetNamedPipeServerProcessId`), for the
++/// station commands' check that LocalSystem serves the pipe before a secret goes out.
++#[cfg(all(windows, feature = "oinap"))]
++impl ConnectionTmpl<ConnClient> {
++    pub(crate) fn oinap_server_pid(&self) -> Option<u32> {
++        use std::os::windows::io::AsRawHandle;
++        let pipe = windows::Win32::Foundation::HANDLE(self.inner.get_ref().as_raw_handle());
++        let mut pid = 0u32;
++        let ok =
++            unsafe { windows::Win32::System::Pipes::GetNamedPipeServerProcessId(pipe, &mut pid) }
++                .is_ok();
++        (ok && pid != 0).then_some(pid)
++    }
++}
++
+ /// Oinap Remote: whether the main IPC server handles `data` from `peer`; logs what it drops.
+ #[cfg(feature = "oinap")]
+ fn oinap_ipc_allowed(peer: oinap::ipc_guard::IpcPeer, postfix: &str, data: &Data) -> bool {
+diff --git a/src/lib.rs b/src/lib.rs
+index f6e48a1beb95ae3b77cd0ba33ae78fb8e3063bec..eaf4fa47f0d1d1b7b0bdfe5abe75bcfd7f20a8cd 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -44,6 +44,9 @@ pub mod flutter_ffi;
+ use common::*;
+ mod auth_2fa;
+ mod trusted_devices;
++// Oinap Remote: the agent's station commands, both ends (overlay `src/oinap_cli.rs`).
++#[cfg(feature = "oinap")]
++mod oinap_cli;
+ #[cfg(not(target_os = "ios"))]
+ mod clipboard;
+ #[cfg(not(any(target_os = "android", target_os = "ios")))]
+diff --git a/src/server/connection.rs b/src/server/connection.rs
+index 85dbe8797e8336804630d526c535111abce30314..ffa4f94c745ed3f0f65ef0ba7a38e4e5286b85ef 100644
+--- a/src/server/connection.rs
++++ b/src/server/connection.rs
+@@ -488,6 +488,10 @@ pub struct Connection<'a> {
+     oinap_tier: Option<oinap::grant::Tier>,
+     #[cfg(feature = "oinap")]
+     oinap_grant: Option<oinap::grant::Grant>,
++    // Oinap Remote: this login's `connected` line in the station's connection journal; ending
++    // it writes `disconnected` (libs/oinap `events`).
++    #[cfg(feature = "oinap")]
++    oinap_session: Option<oinap::events::Session>,
+     // Tracks read job IDs delegated to CM process.
+     // When a read job is delegated to CM (via FS::ReadFile), the job id is added here.
+     // Used to filter stale responses (FileBlockFromCM, FileReadDone, etc.) for
+@@ -729,6 +733,8 @@ impl Connection<'_> {
+             oinap_tier: None,
+             #[cfg(feature = "oinap")]
+             oinap_grant: None,
++            #[cfg(feature = "oinap")]
++            oinap_session: None,
+         };
+         let addr = hbb_common::try_into_v4(addr);
+         if !conn.on_open(addr).await {
+@@ -1238,6 +1244,13 @@ impl Connection<'_> {
+                 },
+                 Some(data) = rx_from_authed.recv() => {
+                     match data {
++                        // Oinap Remote: `--oinap-close-all` from the agent.
++                        #[cfg(feature = "oinap")]
++                        ipc::Data::Oinap(ipc::OinapIpc::CloseAll(_)) => {
++                            conn.send_close_reason_no_retry("").await;
++                            conn.on_close("closed by the Oinap agent", true).await;
++                            break;
++                        }
+                         ipc::Data::Close => {
+                             conn.send_before_close(crate::common::make_privacy_mode_msg(
+                                 back_notification::PrivacyModeState::PrvOnByOther,
+@@ -2026,6 +2039,12 @@ impl Connection<'_> {
+             return false;
+         }
+         self.lr.trusted_device_v2_token.clear();
++        // Oinap Remote: the connection journal first. A login the journal cannot record is refused
++        // (fail closed): no connection the club cannot see afterwards.
++        #[cfg(feature = "oinap")]
++        if !self.oinap_journal_connected().await {
++            return false;
++        }
+         self.authorized = true;
+         self.unauthorized_id = None;
+         // One-time means gone once it has let a peer in, not once that peer
+@@ -2827,6 +2846,63 @@ impl Connection<'_> {
+         self.oinap_tier.is_some()
+     }
+ 
++    /// Oinap Remote: writes this login's `connected` line to the station's connection journal
++    /// before it is authorised. `false` (login refused with `oinap.err.auditUnavailable`) when the
++    /// line is not on disk, or the login has no tier or journal kind (those are refused earlier).
++    #[cfg(feature = "oinap")]
++    async fn oinap_journal_connected(&mut self) -> bool {
++        use oinap::events::{EventLog, Kind, Mode, RemoteEvent, Session};
++        // A connection that logs in again ends its earlier line first.
++        self.oinap_journal_disconnected();
++        let kind = Kind::from_conn_kind(self.oinap_conn_kind());
++        let journal = EventLog::station();
++        let result = match (self.oinap_tier, kind) {
++            (Some(tier), Some(kind)) => Session::open(
++                journal.clone(),
++                RemoteEvent::connected(
++                    self.inner.id(),
++                    &self.lr.my_id,
++                    &self.lr.my_name,
++                    Mode::from(tier),
++                    kind,
++                ),
++            ),
++            (tier, kind) => Err(std::io::Error::new(
++                std::io::ErrorKind::InvalidInput,
++                format!("no journal entry for tier={:?} kind={:?}", tier, kind),
++            )),
++        };
++        match result {
++            Ok(session) => {
++                self.oinap_session = Some(session);
++                true
++            }
++            Err(err) => {
++                log::error!(
++                    "Login refused, connection journal {} unavailable: {} ip={}",
++                    journal.path().display(),
++                    err,
++                    self.ip
++                );
++                self.send_login_error(oinap::events::AUDIT_UNAVAILABLE_KEY)
++                    .await;
++                sleep(1.).await;
++                false
++            }
++        }
++    }
++
++    /// Oinap Remote: writes `disconnected` for this connection's journal line, if it has one. A
++    /// failed write can only be logged here.
++    #[cfg(feature = "oinap")]
++    fn oinap_journal_disconnected(&mut self) {
++        if let Some(session) = self.oinap_session.take() {
++            if let Err(err) = session.end() {
++                log::error!("Connection journal: disconnected not written: {}", err);
++            }
++        }
++    }
++
+     /// Oinap Remote: what the login request asks for. A terminal that names an OS login is
+     /// upstream's `--terminal-admin`.
+     #[cfg(feature = "oinap")]
+@@ -5682,6 +5758,8 @@ impl Connection<'_> {
+             return;
+         }
+         self.closed = true;
++        #[cfg(feature = "oinap")]
++        self.oinap_journal_disconnected();
+         #[cfg(windows)]
+         self.privacy_preparation.take();
+         // If voice A,B -> C, and A,B has voice call
+diff --git a/src/trusted_devices/config.rs b/src/trusted_devices/config.rs
+index fea94634b8d5b99418851fed70f50acc3204c6d5..f2f7d8c56ef6d3c4fa92f579def440f808b5c3be 100644
+--- a/src/trusted_devices/config.rs
++++ b/src/trusted_devices/config.rs
+@@ -246,6 +246,26 @@ pub fn changes_password(value: &str) -> bool {
+     if Config::is_disable_change_permanent_password() {
+         return false;
+     }
++    changes_password_unpinned(value)
++}
++
++/// Oinap Remote station: the agent's control password (`Config::oinap_set_control_password`), with
++/// the same trusted-device revocation as `set_password`.
++#[cfg(feature = "oinap")]
++pub fn oinap_set_control_password(value: &str) -> ResultType<bool> {
++    change(changes_password_unpinned(value), || {
++        Ok(Config::oinap_set_control_password(value))
++    })
++}
++
++/// Oinap Remote: whether the agent's control password changes the stored one.
++#[cfg(feature = "oinap")]
++pub fn oinap_changes_control_password(value: &str) -> bool {
++    changes_password_unpinned(value)
++}
++
++/// `changes_password` without the `disable-change-permanent-password` check.
++fn changes_password_unpinned(value: &str) -> bool {
+     let (password, salt) = Config::get_local_permanent_password_storage_and_salt();
+     // Match the setter's no-op cases; existing local passwords are re-encrypted.
+     if !password.is_empty() {

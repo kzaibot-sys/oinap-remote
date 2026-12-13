@@ -1,11 +1,79 @@
 {
   "v": 1,
-  "id": [
-    { "machineId": "uuid:4c4c4544-0042-3510-8051-b4c04f4e4b32", "remoteId": "oq37kpgczt" },
-    { "machineId": "mac:3f1a9c0e7b2d4a61", "remoteId": "oxsmj66ebd" }
-  ],
-  "events": [],
-  "apply": [],
-  "uri": [],
-  "manifest": []
+  "remoteId": {
+    "uuid": {
+      "machineId": "uuid:4c4c4544-0042-3510-8051-b4c04f4e4b32",
+      "remoteId": "oq37kpgczt"
+    },
+    "mac": {
+      "machineId": "mac:3f1a9c0e7b2d4a61",
+      "remoteId": "oxsmj66ebd"
+    },
+    "fallback": {
+      "id": "oq37kpgczt",
+      "n": 2,
+      "remoteId": "oq37kpgczt-2"
+    }
+  },
+  "apply": {
+    "valid": {
+      "stdin": "{\"v\":1,\"id\":\"oq37kpgczt\",\"viewPassword\":\"Vw7#kQ2&pL9+xZ4%\",\"controlPassword\":\"Ct3/mN8=rT1 yB6#u\"}",
+      "id": "oq37kpgczt",
+      "exitCode": 0
+    },
+    "fallbackId": {
+      "stdin": "{\"v\":1,\"id\":\"oq37kpgczt-2\",\"viewPassword\":\"Vw7#kQ2&pL9+xZ4%\",\"controlPassword\":\"Ct3/mN8=rT1 yB6#u\"}",
+      "id": "oq37kpgczt-2",
+      "exitCode": 0
+    },
+    "idStartsWithDigit": {
+      "stdin": "{\"v\":1,\"id\":\"1abc\",\"viewPassword\":\"Vw7#kQ2&pL9+xZ4%\",\"controlPassword\":\"Ct3/mN8=rT1 yB6#u\"}",
+      "error": "Id",
+      "exitCode": 2
+    },
+    "shortPassword": {
+      "stdin": "{\"v\":1,\"id\":\"oq37kpgczt\",\"viewPassword\":\"0123456789abcde\",\"controlPassword\":\"Ct3/mN8=rT1 yB6#u\"}",
+      "error": "ViewPassword",
+      "exitCode": 2
+    },
+    "samePasswords": {
+      "stdin": "{\"v\":1,\"id\":\"oq37kpgczt\",\"viewPassword\":\"Vw7#kQ2&pL9+xZ4%\",\"controlPassword\":\"Vw7#kQ2&pL9+xZ4%\"}",
+      "error": "SamePasswords",
+      "exitCode": 2
+    },
+    "version2": {
+      "stdin": "{\"v\":2,\"id\":\"oq37kpgczt\",\"viewPassword\":\"Vw7#kQ2&pL9+xZ4%\",\"controlPassword\":\"Ct3/mN8=rT1 yB6#u\"}",
+      "error": "Version",
+      "exitCode": 2
+    }
+  },
+  "event": {
+    "connected": {
+      "line": "{\"v\":1,\"ev\":\"connected\",\"connId\":7,\"peerId\":\"oadmin0001\",\"peerName\":\"Айбек · oinap:5b0d7c1e-3f2a-4c55-9a51-2f7c0b1d9e44\",\"rid\":\"5b0d7c1e-3f2a-4c55-9a51-2f7c0b1d9e44\",\"mode\":\"control\",\"kind\":\"desktop\",\"at\":\"2026-12-13T10:15:30.123Z\"}"
+    },
+    "disconnected": {
+      "line": "{\"v\":1,\"ev\":\"disconnected\",\"connId\":8,\"peerId\":\"1508372649\",\"peerName\":\"DESKTOP-1\",\"rid\":null,\"mode\":\"view\",\"kind\":\"files\",\"at\":\"2026-12-13T10:16:30.456Z\"}"
+    }
+  },
+  "status": {
+    "sample": {
+      "json": "{\"v\":1,\"version\":\"1.5.5-oinap.1\",\"id\":\"oq37kpgczt\",\"registered\":true,\"connections\":[{\"connId\":7,\"mode\":\"control\",\"kind\":\"desktop\",\"peerId\":\"oadmin0001\",\"since\":\"2026-12-13T10:15:30.123Z\"},{\"connId\":8,\"mode\":\"view\",\"kind\":\"files\",\"peerId\":\"1508372649\",\"since\":\"2026-12-13T10:16:30.456Z\"}],\"viewPasswordSet\":true}"
+    }
+  },
+  "rid": {
+    "staff": {
+      "myName": "Айбек · oinap:5b0d7c1e-3f2a-4c55-9a51-2f7c0b1d9e44",
+      "rid": "5b0d7c1e-3f2a-4c55-9a51-2f7c0b1d9e44"
+    },
+    "noRelease": {
+      "myName": "DESKTOP-1",
+      "rid": null
+    },
+    "uppercase": {
+      "myName": "Айбек · oinap:5B0D7C1E-3F2A-4C55-9A51-2F7C0B1D9E44",
+      "rid": null
+    }
+  },
+  "uri": {},
+  "manifest": {}
 }
