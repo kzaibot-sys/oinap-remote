@@ -164,9 +164,21 @@ pub fn status<C: StationIpc>(connect: impl FnOnce() -> Result<C, Unavailable>) -
         Err(outcome) => return outcome,
     };
     match ipc.status_json() {
+        Ok(json) if reports_tamper(&json) => Outcome {
+            code: EXIT_TAMPER,
+            stdout: Some(json),
+            stderr: Some("the station's journal refused its location (tamper)".to_owned()),
+        },
         Ok(json) => Outcome::ok(Some(json)),
         Err(Unavailable) => Outcome::down(),
     }
+}
+
+/// Whether a status report carries `"tamper"` (the journal refused its location).
+fn reports_tamper(json: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(json)
+        .map(|v| v.get("tamper").is_some_and(|t| t.is_string()))
+        .unwrap_or(false)
 }
 
 /// `--oinap-close-all`: prints `{"v":1,"closed":<n>}`.
@@ -196,6 +208,7 @@ mod tests {
         view_ack: bool,
         control_ack: bool,
         id_sticks: bool,
+        status: String,
         calls: Vec<String>,
     }
 
@@ -207,6 +220,7 @@ mod tests {
                 view_ack: true,
                 control_ack: true,
                 id_sticks: true,
+                status: r#"{"v":1}"#.into(),
                 ..Default::default()
             }
         }
@@ -246,7 +260,7 @@ mod tests {
         }
         fn status_json(&mut self) -> Result<String, Unavailable> {
             self.call("status".into())?;
-            Ok(r#"{"v":1}"#.into())
+            Ok(self.status.clone())
         }
         fn close_all(&mut self) -> Result<usize, Unavailable> {
             self.call("close_all".into())?;
@@ -413,6 +427,18 @@ mod tests {
     fn status_prints_the_report() {
         let outcome = status(|| Ok(Fake::good()));
         assert_eq!(outcome, Outcome::ok(Some(r#"{"v":1}"#.into())));
+    }
+
+    #[test]
+    fn a_journal_tamper_in_the_status_exits_6_with_the_report() {
+        let mut fake = Fake::good();
+        fake.status = r#"{"v":1,"tamper":"journal_hard_link"}"#.into();
+        let outcome = status(|| Ok(fake));
+        assert_eq!(outcome.code, EXIT_TAMPER);
+        assert_eq!(
+            outcome.stdout.as_deref(),
+            Some(r#"{"v":1,"tamper":"journal_hard_link"}"#)
+        );
     }
 
     #[test]

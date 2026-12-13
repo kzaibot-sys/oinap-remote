@@ -9,7 +9,7 @@ build.py --oinap-flavor station|admin enables the feature and passes
 --dart-define=OINAP_FLAVOR=<flavor> to flutter build.
 
 diff --git a/Cargo.lock b/Cargo.lock
-index 68f0acfff099f8dfde401d6ded06d1f646e458ea..1717e8ce2df9862b5b7abefb84c0c4f2f08c36fa 100644
+index 68f0acfff099f8dfde401d6ded06d1f646e458ea..7684c0b660d711775f9125cb8188179c858aee2a 100644
 --- a/Cargo.lock
 +++ b/Cargo.lock
 @@ -3697,6 +3697,7 @@ dependencies = [
@@ -20,7 +20,7 @@ index 68f0acfff099f8dfde401d6ded06d1f646e458ea..1717e8ce2df9862b5b7abefb84c0c4f2
   "percent-encoding",
   "protobuf",
   "protobuf-codegen",
-@@ -5643,6 +5644,13 @@ dependencies = [
+@@ -5643,6 +5644,14 @@ dependencies = [
   "asn1-rs",
  ]
  
@@ -29,12 +29,13 @@ index 68f0acfff099f8dfde401d6ded06d1f646e458ea..1717e8ce2df9862b5b7abefb84c0c4f2
 +version = "0.1.0"
 +dependencies = [
 + "serde_json 1.0.118",
++ "winapi 0.3.9",
 +]
 +
  [[package]]
  name = "once_cell"
  version = "1.19.0"
-@@ -7118,6 +7126,7 @@ dependencies = [
+@@ -7118,6 +7127,7 @@ dependencies = [
   "num_cpus",
   "objc",
   "objc_id",

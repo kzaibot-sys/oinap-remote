@@ -43,6 +43,12 @@ pub mod cli;
 /// The connection journal, fail closed (Task 5).
 pub mod events;
 
+/// Where the journal may be written: the decisions (Task 5).
+pub mod journal_guard;
+
+/// The journal's file system work, Win32 behind `cfg(windows)` (Task 5).
+pub mod journal_fs;
+
 /// Release ID in the admin client's peer name (Task 5).
 pub mod rid;
 

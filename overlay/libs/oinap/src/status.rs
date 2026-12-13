@@ -4,7 +4,9 @@
 //! "mode":"view|control","kind":"desktop|files|terminal","peerId":"…","since":"ISO"}],
 //! "viewPasswordSet":true|false}`. `viewPasswordSet` is an addition to the plan's contract: when it
 //! is `false` (the station lost the view password, e.g. after a salt change) the agent runs
-//! `--oinap-apply` again.
+//! `--oinap-apply` again. `"tamper":"journal_…"` (also an addition) is present only when the
+//! journal refused its location since the server started ([`crate::journal_guard`]); the CLI then
+//! exits 6 and the agent sends a `tamper` event.
 //!
 //! The station's server process builds the report (patch `oinap-station-cli-and-events`,
 //! `src/oinap_cli.rs`): `registered` from its link to hbbs ([`registered`]), connections from the
@@ -31,6 +33,8 @@ pub struct StatusReport {
     pub registered: bool,
     pub connections: Vec<StatusConnection>,
     pub view_password_set: bool,
+    /// [`crate::journal_guard::Refusal::as_str`] of the journal's last refusal, if any.
+    pub journal_tamper: Option<&'static str>,
 }
 
 /// Whether the station is registered with hbbs: the rendezvous link is up (upstream's online
@@ -70,13 +74,18 @@ pub fn to_json(report: &StatusReport) -> String {
             )
         })
         .collect();
+    let tamper = report
+        .journal_tamper
+        .map(|reason| format!(r#","tamper":{}"#, json_string(reason)))
+        .unwrap_or_default();
     format!(
-        r#"{{"v":1,"version":{},"id":{},"registered":{},"connections":[{}],"viewPasswordSet":{}}}"#,
+        r#"{{"v":1,"version":{},"id":{},"registered":{},"connections":[{}],"viewPasswordSet":{}{}}}"#,
         json_string(&report.version),
         json_string(&report.id),
         report.registered,
         connections.join(","),
-        report.view_password_set
+        report.view_password_set,
+        tamper
     )
 }
 
@@ -107,6 +116,7 @@ mod tests {
                 },
             ],
             view_password_set: true,
+            journal_tamper: None,
         }
     }
 
@@ -128,11 +138,23 @@ mod tests {
             registered: false,
             connections: vec![],
             view_password_set: false,
+            journal_tamper: None,
         };
         assert_eq!(
             to_json(&report),
             r#"{"v":1,"version":"1.5.5-oinap.1","id":"","registered":false,"connections":[],"viewPasswordSet":false}"#
         );
+    }
+
+    #[test]
+    fn journal_tamper_is_reported_only_when_present() {
+        let mut report = sample();
+        assert!(!to_json(&report).contains("tamper"));
+        report.journal_tamper = Some(crate::journal_guard::Refusal::Links.as_str());
+        let json = to_json(&report);
+        assert!(json.ends_with(r#""viewPasswordSet":true,"tamper":"journal_hard_link"}"#));
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed["tamper"], "journal_hard_link");
     }
 
     #[test]

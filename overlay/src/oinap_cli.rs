@@ -231,6 +231,7 @@ pub(crate) fn status_json() -> String {
         ),
         connections: oinap::status::connections(&oinap::events::open_connections(), &authorised),
         view_password_set: Config::has_oinap_view_password(),
+        journal_tamper: oinap::events::journal_tamper().map(|r| r.as_str()),
     })
 }
 

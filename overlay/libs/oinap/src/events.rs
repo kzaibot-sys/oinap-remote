@@ -14,9 +14,10 @@
 //! authorised connection ends ([`Session`]); that write can only be logged when it fails.
 
 use crate::grant::{ConnKind, Tier};
+use crate::journal_fs;
+use crate::journal_guard::{checked_chain, Refusal};
 use crate::rid::{parse_rid, Uuid};
 use std::{
-    fs,
     io::{self, Write},
     path::{Path, PathBuf},
     sync::Mutex,
@@ -223,31 +224,68 @@ pub fn default_dir(windows: bool, program_data: Option<&str>) -> PathBuf {
     if !windows {
         return PathBuf::from("/var/lib/oinap/remote");
     }
+    let root = default_root(true, program_data);
+    PathBuf::from(format!("{}\\Oinap\\remote", root.display()))
+}
+
+/// The directory the journal's checks start below ([`crate::journal_guard::checked_chain`]):
+/// `%ProgramData%` (users may create folders in it, so it is not checked itself; `Oinap` and
+/// `Oinap\remote` are), `/var/lib` elsewhere.
+pub fn default_root(windows: bool, program_data: Option<&str>) -> PathBuf {
+    if !windows {
+        return PathBuf::from("/var/lib");
+    }
     let base = program_data
         .map(|p| p.trim_end_matches('\\'))
         .filter(|p| !p.is_empty())
         .unwrap_or("C:\\ProgramData");
-    PathBuf::from(format!("{base}\\Oinap\\remote"))
+    PathBuf::from(base)
 }
 
 /// One writer at a time in this process: rotation and append must not interleave.
 static WRITE_LOCK: Mutex<()> = Mutex::new(());
 
-/// The journal in `dir`.
+/// The last location refusal in this process, for `--oinap-status` (`"tamper"`). It stays until
+/// the process restarts: the agent reports it once, a technician looks at the folder.
+static TAMPER: Mutex<Option<Refusal>> = Mutex::new(None);
+
+/// The last time the journal refused its location ([`crate::journal_guard`]), if ever.
+pub fn journal_tamper() -> Option<Refusal> {
+    *TAMPER.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The journal in `dir`. Every directory strictly below `root` down to `dir` is created when
+/// missing and checked before every append ([`crate::journal_guard`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EventLog {
+    root: PathBuf,
     dir: PathBuf,
 }
 
 impl EventLog {
+    /// The journal in `dir`; only `dir` itself is created and checked.
     pub fn new(dir: impl Into<PathBuf>) -> EventLog {
-        EventLog { dir: dir.into() }
+        let dir = dir.into();
+        let root = dir.parent().map(Path::to_path_buf).unwrap_or_default();
+        EventLog { root, dir }
     }
 
-    /// The station's journal ([`default_dir`] for this OS and `%ProgramData%`).
+    /// The journal in `dir`, checking every directory strictly below `root`.
+    pub fn with_root(root: impl Into<PathBuf>, dir: impl Into<PathBuf>) -> EventLog {
+        EventLog {
+            root: root.into(),
+            dir: dir.into(),
+        }
+    }
+
+    /// The station's journal ([`default_dir`] for this OS and `%ProgramData%`), checked from
+    /// `%ProgramData%\Oinap` down.
     pub fn station() -> EventLog {
         let program_data = std::env::var("ProgramData").ok();
-        EventLog::new(default_dir(cfg!(windows), program_data.as_deref()))
+        EventLog::with_root(
+            default_root(cfg!(windows), program_data.as_deref()),
+            default_dir(cfg!(windows), program_data.as_deref()),
+        )
     }
 
     pub fn dir(&self) -> &Path {
@@ -262,36 +300,36 @@ impl EventLog {
         self.dir.join(ROTATED_FILE_NAME)
     }
 
-    /// Appends `ev` as one line and flushes it to disk. `Err` when the line is not on disk:
+    /// Appends `ev` as one line and flushes it to disk. `Err` when the line is not on disk, or
+    /// the location was refused ([`journal_fs::refusal_of`]; also kept for [`journal_tamper`]):
     /// the caller refuses the connection.
     pub fn append(&self, ev: &RemoteEvent) -> io::Result<()> {
         let mut line = ev.to_json();
         line.push('\n');
         let _guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        fs::create_dir_all(&self.dir)?;
-        let path = self.path();
-        if let Ok(meta) = fs::metadata(&path) {
-            if meta.is_file() && meta.len() + line.len() as u64 > ROTATE_BYTES {
-                // Best effort: a reader holding the file open can make the rename fail. The line
-                // is still written below, and that is what the connection waits for.
-                let _ = self.rotate();
-            }
+        let result = self.append_locked(&line);
+        if let Some(refusal) = result.as_ref().err().and_then(journal_fs::refusal_of) {
+            *TAMPER.lock().unwrap_or_else(|e| e.into_inner()) = Some(refusal);
         }
-        let mut file = fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)?;
-        file.write_all(line.as_bytes())?;
-        file.sync_data()
+        result
     }
 
-    /// `events.jsonl` → `events.1.jsonl`, replacing the older one.
-    fn rotate(&self) -> io::Result<()> {
-        match fs::remove_file(self.rotated_path()) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-            _ => {}
+    fn append_locked(&self, line: &str) -> io::Result<()> {
+        let chain = checked_chain(&self.root, &self.dir).map_err(journal_fs::refused)?;
+        journal_fs::prepare_dirs(&chain)?;
+        let path = self.path();
+        let mut opened = journal_fs::open_journal(&path)?;
+        if opened.len + line.len() as u64 > ROTATE_BYTES {
+            // Only the handle just checked is renamed. Best effort: a reader holding the file
+            // open can make the rename fail; the line is still written, and that is what the
+            // connection waits for.
+            if journal_fs::rotate(&opened, &path, &self.rotated_path()).is_ok() {
+                drop(opened);
+                opened = journal_fs::open_journal(&path)?;
+            }
         }
-        fs::rename(self.path(), self.rotated_path())
+        opened.file.write_all(line.as_bytes())?;
+        opened.file.sync_data()
     }
 }
 
@@ -359,6 +397,7 @@ impl Drop for Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// A fresh empty directory under the system temp dir, removed on drop.
@@ -547,7 +586,7 @@ mod tests {
     #[test]
     fn append_creates_the_directory() {
         let dir = TempDir::new("mkdir");
-        let log = EventLog::new(dir.path().join("Oinap").join("remote"));
+        let log = EventLog::with_root(dir.path(), dir.path().join("Oinap").join("remote"));
         log.append(&vector_connected()).unwrap();
         assert_eq!(read_lines(&log.path()).len(), 1);
     }
@@ -631,6 +670,119 @@ mod tests {
             return;
         }
         assert!(log.append(&vector_connected()).is_err());
+    }
+
+    /// The error is a location refusal, and `--oinap-status` will report it.
+    fn assert_refused(result: io::Result<()>, want: Refusal) {
+        let e = result.expect_err("the location must be refused");
+        assert_eq!(journal_fs::refusal_of(&e), Some(want), "{e}");
+        assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
+        assert!(journal_tamper().is_some());
+    }
+
+    #[test]
+    fn placement_outside_the_root_is_refused() {
+        let dir = TempDir::new("placement");
+        let log = EventLog::with_root(dir.path().join("a"), dir.path().join("b"));
+        assert_refused(log.append(&vector_connected()), Refusal::Placement);
+        let log = EventLog::with_root(dir.path(), dir.path());
+        assert_refused(log.append(&vector_connected()), Refusal::Placement);
+    }
+
+    #[test]
+    fn the_journal_path_being_a_directory_is_refused() {
+        let dir = TempDir::new("isdir-refused");
+        fs::create_dir(dir.path().join(FILE_NAME)).unwrap();
+        let result = EventLog::new(dir.path()).append(&vector_connected());
+        // Unix opens a directory for append with EISDIR; Windows reads the attributes.
+        assert!(result.is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_hard_linked_journal_is_refused_and_untouched() {
+        let dir = TempDir::new("hardlink");
+        let log = EventLog::new(dir.path().join("remote"));
+        fs::create_dir(log.dir()).unwrap();
+        // The guest's target elsewhere, linked in as the journal.
+        let target = dir.path().join("system-file");
+        fs::write(&target, "precious").unwrap();
+        fs::hard_link(&target, log.path()).unwrap();
+        assert_refused(log.append(&vector_connected()), Refusal::Links);
+        assert_eq!(fs::read_to_string(&target).unwrap(), "precious");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_hard_link_is_not_rotated_either() {
+        let dir = TempDir::new("hardlink-rotate");
+        let log = EventLog::new(dir.path().join("remote"));
+        fs::create_dir(log.dir()).unwrap();
+        let target = dir.path().join("big-file");
+        fs::write(&target, "x".repeat(ROTATE_BYTES as usize + 1)).unwrap();
+        fs::hard_link(&target, log.path()).unwrap();
+        assert_refused(log.append(&vector_connected()), Refusal::Links);
+        assert!(!log.rotated_path().exists());
+        assert!(log.path().exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_journal_is_refused() {
+        let dir = TempDir::new("symlink-file");
+        let log = EventLog::new(dir.path().join("remote"));
+        fs::create_dir(log.dir()).unwrap();
+        let target = dir.path().join("elsewhere");
+        fs::write(&target, "precious").unwrap();
+        std::os::unix::fs::symlink(&target, log.path()).unwrap();
+        assert_refused(log.append(&vector_connected()), Refusal::ReparsePoint);
+        assert_eq!(fs::read_to_string(&target).unwrap(), "precious");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_directory_is_refused() {
+        let dir = TempDir::new("symlink-dir");
+        let elsewhere = dir.path().join("elsewhere");
+        fs::create_dir(&elsewhere).unwrap();
+        let root = dir.path().join("root");
+        fs::create_dir(&root).unwrap();
+        // `root/Oinap` is the guest's link; `root/Oinap/remote` would land in `elsewhere`.
+        std::os::unix::fs::symlink(&elsewhere, root.join("Oinap")).unwrap();
+        let log = EventLog::with_root(&root, root.join("Oinap").join("remote"));
+        assert_refused(log.append(&vector_connected()), Refusal::ReparsePoint);
+        assert!(!elsewhere.join("remote").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_directory_others_may_write_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TempDir::new("world-writable");
+        let remote = dir.path().join("remote");
+        fs::create_dir(&remote).unwrap();
+        fs::set_permissions(&remote, fs::Permissions::from_mode(0o777)).unwrap();
+        let log = EventLog::new(&remote);
+        assert_refused(log.append(&vector_connected()), Refusal::ForeignWrite);
+        assert!(!log.path().exists());
+        // A refused journal refuses the session too.
+        assert!(Session::open(log, vector_connected()).is_err());
+    }
+
+    #[test]
+    fn the_station_journal_is_checked_from_program_data_down() {
+        let root = default_root(true, Some("C:\\ProgramData"));
+        let dir = default_dir(true, Some("C:\\ProgramData"));
+        assert_eq!(root, PathBuf::from("C:\\ProgramData"));
+        assert!(dir.to_string_lossy().starts_with("C:\\ProgramData\\"));
+        assert_eq!(default_root(false, None), PathBuf::from("/var/lib"));
+        assert_eq!(
+            checked_chain(&default_root(false, None), &default_dir(false, None)),
+            Ok(vec![
+                PathBuf::from("/var/lib/oinap"),
+                PathBuf::from("/var/lib/oinap/remote")
+            ])
+        );
     }
 
     #[test]

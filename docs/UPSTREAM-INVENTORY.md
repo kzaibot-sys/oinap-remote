@@ -304,7 +304,7 @@ flutter: на станции `platform/windows.rs:4111` (`handle_service_control
 | 3 | токен не тот (решает шлюз запуска до всего остального) |
 | 4 | служба не ответила за 10 с |
 | 5 | (добавлено) станция ответила отказом (`N`) или ID не применился |
-| 6 | (добавлено) канал обслуживает не LocalSystem; ничего не отправлено, stdout `{"v":1,"tamper":"ipc_server_not_system"}` — агент шлёт событие `tamper` |
+| 6 | (добавлено) канал обслуживает не LocalSystem; ничего не отправлено, stdout `{"v":1,"tamper":"ipc_server_not_system"}`. Или `--oinap-status`: отчёт с полем `"tamper":"journal_…"` (журнал отказался от места, ниже). Агент шлёт событие `tamper` |
 
 - `--oinap-apply`: ID (только если отличается, `Config(("id", …))`, затем читается обратно), пароль просмотра
   очищается, ставится пароль управления (`OinapIpc::ControlPassword`, ответ `Ack`), ставится пароль просмотра
@@ -325,6 +325,26 @@ flutter: на станции `platform/windows.rs:4111` (`handle_service_control
 drop соединения) пишет `disconnected` (`:2898`), ошибка только в лог. Перед строкой, с которой файл превысил бы
 1 МиБ, он переименовывается в `events.1.jsonl` (старый заменяется; если переименовать не удалось, строка всё равно
 пишется). `peerId` и `peerName` обрезаются до 256 символов, `rid` берётся из полного `my_name`.
+
+Место журнала проверяется перед каждой записью и ротацией (`oinap::journal_guard` — решения, тесты таблиц;
+`oinap::journal_fs` — Win32 за `cfg(windows)`). Пишет SYSTEM, а в `%ProgramData%` обычный пользователь может
+создавать папки, поэтому без проверок гость мог бы заранее создать `Oinap\remote` или положить туда junction или
+жёсткую ссылку и заставить SYSTEM дописать или переименовать чужой файл.
+
+- Каталоги от `%ProgramData%\Oinap` до `%ProgramData%\Oinap\remote` (сам `%ProgramData%` не проверяется):
+  отсутствующий создаётся с защищённым DACL `O:SYG:SYD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)` (наследование выключено,
+  полный доступ только SYSTEM и Администраторам, у Users нет ничего). Каждый открывается с
+  `FILE_FLAG_OPEN_REPARSE_POINT`, по дескриптору: каталог, не точка повторной обработки, владелец SYSTEM или
+  Администраторы, ни одного разрешающего ACE с правом записи (`WRITE_DATA`, `APPEND_DATA`, `DELETE`,
+  `DELETE_CHILD`, `WRITE_DAC`, `WRITE_OWNER`, `GENERIC_WRITE/ALL`, …) для кого-то ещё; NULL DACL и
+  нераспознанные типы ACE — отказ. `Oinap`, созданный установщиком агента защищённым, проходит; созданный гостем —
+  нет.
+- `events.jsonl` открывается (`OPEN_ALWAYS`) с `FILE_FLAG_OPEN_REPARSE_POINT` и `DELETE`; по дескриптору: не
+  каталог, не точка повторной обработки, `nNumberOfLinks == 1`. Пишется и при ротации переименовывается
+  (`SetFileInformationByHandle(FileRenameInfo)`) только этот проверенный дескриптор.
+- Отказ — вход отклонён (`oinap.err.auditUnavailable`), причина запоминается до перезапуска процесса и
+  `--oinap-status` выводит её как `"tamper":"journal_owner|journal_foreign_write|journal_reparse_point|journal_hard_link|journal_not_a_directory|journal_not_a_file|journal_placement"`
+  с кодом выхода 6; агент шлёт событие `tamper`.
 
 ## 7. Проверка обновлений upstream
 

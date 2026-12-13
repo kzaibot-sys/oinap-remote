@@ -16,3 +16,8 @@ admin = []
 [dependencies]
 # JSON for the agent's commands and the connection journal (already in the upstream lock file).
 serde_json = "1"
+
+[target.'cfg(windows)'.dependencies]
+# Owner, DACL, attributes and link count of the journal's directories and file (journal_fs.rs).
+# Already in the upstream lock file.
+winapi = { version = "0.3", features = ["accctrl", "aclapi", "fileapi", "minwinbase", "minwindef", "sddl", "securitybaseapi", "winbase", "winerror", "winnt"] }
