@@ -19,7 +19,12 @@
 
 use ed25519_dalek::{Signature, VerifyingKey};
 use sha2::{Digest, Sha256};
-use std::{fmt, fs::File, io::Read, path::Path};
+use std::{
+    fmt,
+    fs::{File, OpenOptions},
+    io::Read,
+    path::Path,
+};
 
 /// Purpose of the release manifests in the signed bytes (`oinap-<purpose>-v1\n<payload>`).
 pub const PURPOSE_RELEASE: &str = "remote_release";
@@ -411,10 +416,27 @@ pub fn check_channel(manifest: &AdminManifest, wanted: &str) -> Result<(), Updat
     }
 }
 
-/// `OinapRemote-<version>.msi`: the version was checked to be `X.Y.Z-oinap.N`, so the name cannot
-/// leave the directory.
-pub fn msi_file_name(manifest: &AdminManifest) -> String {
-    format!("OinapRemote-{}.msi", manifest.version)
+/// Length of the random part of a download's name (lowercase hex digits).
+pub const NONCE_HEX: usize = 16;
+
+/// `OinapRemote-<version>-<nonce>.msi`: the version was checked to be `X.Y.Z-oinap.N` and the nonce
+/// is random per download, so the name can neither leave the directory nor be guessed in advance.
+/// `None` unless `nonce` is [`NONCE_HEX`] lowercase hex digits.
+pub fn msi_file_name(manifest: &AdminManifest, nonce: &str) -> Option<String> {
+    let ok = nonce.len() == NONCE_HEX
+        && nonce
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    ok.then(|| format!("OinapRemote-{}-{nonce}.msi", manifest.version))
+}
+
+/// Whether `name` is a download name of this manifest (`OinapRemote-<version>-<nonce>.msi`).
+pub fn msi_name_matches(name: &str, manifest: &AdminManifest) -> bool {
+    name.strip_prefix("OinapRemote-")
+        .and_then(|rest| rest.strip_suffix(".msi"))
+        .and_then(|rest| rest.strip_prefix(manifest.version.as_str()))
+        .and_then(|rest| rest.strip_prefix('-'))
+        .is_some_and(|nonce| msi_file_name(manifest, nonce).as_deref() == Some(name))
 }
 
 /// `GET {api_base}/v1/remote/release?flavor=admin&channel=<c>&current=<v>`. `None` when the channel
@@ -447,19 +469,94 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Checks the file against the signed size and SHA-256. The size is compared first and the file is
-/// read no further than that size.
-pub fn check_file(path: &Path, msi: &MsiInfo) -> Result<(), UpdateError> {
-    let file = File::open(path).map_err(|_| UpdateError::Unreadable)?;
+/// The processes that may check for updates: the interactive admin window only. No arguments (the
+/// main window) or a single `oinap-remote://` link (the window opened by a link) qualify; the
+/// service, the server, the connection manager, `--oinap-*` commands and every other helper mode do
+/// not, nor does a process with administrator rights (`elevated`): downloading and installing is
+/// user work, never privileged work.
+pub fn may_start(args: &[String], elevated: bool) -> bool {
+    if elevated {
+        return false;
+    }
+    match args {
+        [] => true,
+        [link] => link
+            .get(..crate::options::uri_prefix().len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(crate::options::uri_prefix())),
+        _ => false,
+    }
+}
+
+/// Windows `FILE_ATTRIBUTE_REPARSE_POINT` (junctions and symbolic links).
+#[cfg(windows)]
+const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+/// Windows `FILE_FLAG_OPEN_REPARSE_POINT`: open the link itself, never what it points to.
+#[cfg(windows)]
+const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+/// Windows `FILE_SHARE_READ`: while the handle is open nobody else can write to or delete the file.
+#[cfg(windows)]
+const FILE_SHARE_READ: u32 = 1;
+
+fn is_link(meta: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    }
+    #[cfg(not(windows))]
+    {
+        meta.file_type().is_symlink()
+    }
+}
+
+/// Whether `path` is a real directory: not a symbolic link, not a junction or other reparse point.
+pub fn plain_dir(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir() && !is_link(&m))
+}
+
+/// Creates `path` as a new file: it fails if anything is there, a link included, and never follows
+/// a reparse point.
+pub fn create_exclusive(path: &Path) -> std::io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .share_mode(FILE_SHARE_READ);
+    }
+    options.open(path)
+}
+
+/// Opens the installer, refuses a link or a file that is not the signed size, hashes **that open
+/// handle** and returns it. Hold the handle until the installer has started: on Windows it is open
+/// with read sharing only, so nobody can write to, replace or delete the file meanwhile.
+pub fn open_verified(path: &Path, msi: &MsiInfo) -> Result<File, UpdateError> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .share_mode(FILE_SHARE_READ);
+    }
+    // Elsewhere than Windows (where the handle itself refuses a link) look before opening.
+    #[cfg(not(windows))]
+    if std::fs::symlink_metadata(path).map_or(true, |m| is_link(&m)) {
+        return Err(UpdateError::Unreadable);
+    }
+    let file = options.open(path).map_err(|_| UpdateError::Unreadable)?;
     let meta = file.metadata().map_err(|_| UpdateError::Unreadable)?;
-    if !meta.is_file() {
+    if !meta.is_file() || is_link(&meta) {
         return Err(UpdateError::Unreadable);
     }
     if meta.len() != msi.size {
         return Err(UpdateError::SizeMismatch);
     }
     let mut hasher = Sha256::new();
-    let mut limited = file.take(msi.size + 1);
+    let mut limited = (&file).take(msi.size + 1);
     let mut buf = [0u8; 64 * 1024];
     let mut total = 0u64;
     loop {
@@ -478,20 +575,26 @@ pub fn check_file(path: &Path, msi: &MsiInfo) -> Result<(), UpdateError> {
     if hex(&hasher.finalize()) != msi.sha256 {
         return Err(UpdateError::HashMismatch);
     }
-    Ok(())
+    Ok(file)
+}
+
+/// Checks the file against the signed size and SHA-256 (see [`open_verified`]).
+pub fn check_file(path: &Path, msi: &MsiInfo) -> Result<(), UpdateError> {
+    open_verified(path, msi).map(drop)
 }
 
 /// The last gate before `msiexec`: the manifest is still newer than the running version (the
-/// client may have been updated since the download) and the file on disk is the signed one.
+/// client may have been updated since the download) and the file on disk is the signed one. The
+/// returned handle must be held until the installer has started.
 pub fn may_install(
     manifest: &AdminManifest,
     current: &str,
     file: &Path,
-) -> Result<(), UpdateError> {
+) -> Result<File, UpdateError> {
     if !is_newer(&manifest.version, current) {
         return Err(UpdateError::NotNewer);
     }
-    check_file(file, &manifest.msi)
+    open_verified(file, &manifest.msi)
 }
 
 #[cfg(test)]
@@ -715,7 +818,27 @@ mod tests {
             }
         );
         assert_eq!(m.notes.kk, "Алғашқы шығарылым");
-        assert_eq!(msi_file_name(&m), "OinapRemote-1.5.5-oinap.1.msi");
+        assert_eq!(
+            msi_file_name(&m, "0123456789abcdef").as_deref(),
+            Some("OinapRemote-1.5.5-oinap.1-0123456789abcdef.msi")
+        );
+        assert!(msi_file_name(&m, "short").is_none());
+        assert!(msi_file_name(&m, "../../x0123456789a").is_none());
+        assert!(msi_file_name(&m, "0123456789ABCDEF").is_none());
+        assert!(msi_name_matches(
+            "OinapRemote-1.5.5-oinap.1-0123456789abcdef.msi",
+            &m
+        ));
+        for other in [
+            "OinapRemote-1.5.5-oinap.1.msi",
+            "OinapRemote-1.5.5-oinap.2-0123456789abcdef.msi",
+            "OinapRemote-1.5.5-oinap.1-0123456789abcdeF.msi",
+            "OinapRemote-1.5.5-oinap.1-0123456789abcdef.msi.part",
+            "x\\OinapRemote-1.5.5-oinap.1-0123456789abcdef.msi",
+            "OinapRemote-1.5.5-oinap.1-../0123456789abcde.msi",
+        ] {
+            assert!(!msi_name_matches(other, &m), "{other}");
+        }
     }
 
     #[test]
@@ -1001,17 +1124,126 @@ mod tests {
         )
         .unwrap();
         let good = temp_file("gate-good.msi", bytes);
-        assert_eq!(may_install(&m, "1.5.5-oinap.1", &good), Ok(()));
+        assert!(may_install(&m, "1.5.5-oinap.1", &good).is_ok());
         // The client was updated meanwhile: no downgrade at install time.
         assert_eq!(
-            may_install(&m, "1.5.5-oinap.2", &good),
-            Err(UpdateError::NotNewer)
+            may_install(&m, "1.5.5-oinap.2", &good).err(),
+            Some(UpdateError::NotNewer)
         );
         let swapped = temp_file("gate-bad.msi", b"MSI payloae");
         assert_eq!(
-            may_install(&m, "1.5.5-oinap.1", &swapped),
-            Err(UpdateError::HashMismatch)
+            may_install(&m, "1.5.5-oinap.1", &swapped).err(),
+            Some(UpdateError::HashMismatch)
         );
+    }
+
+    // --- who may update ---
+
+    fn args(list: &[&str]) -> Vec<String> {
+        list.iter().map(|a| (*a).to_owned()).collect()
+    }
+
+    #[test]
+    fn only_the_interactive_window_updates() {
+        assert!(may_start(&args(&[]), false));
+        assert!(may_start(
+            &args(&["oinap-remote://connect?id=oq37kpgczt&pw=x"]),
+            false
+        ));
+        assert!(may_start(&args(&["OINAP-REMOTE://connect"]), false));
+    }
+
+    #[test]
+    fn helper_modes_never_update() {
+        for list in [
+            &["--service"][..],
+            &["--server"],
+            &["--cm"],
+            &["--tray"],
+            &["--install"],
+            &["--elevate"],
+            &["--run-as-system"],
+            &["--quick_support"],
+            &["--no-server"],
+            &["--oinap-apply"],
+            &["--oinap-status"],
+            &["--oinap-close-all"],
+            &["--oinap-connect"],
+            &["--connect", "oq37kpgczt"],
+            &["--terminal-helper", "x"],
+            &["multi_window", "1", ""],
+            &["rustdesk://connection/new/1"],
+            &["oinap-remote://connect", "--service"],
+            &[""],
+        ] {
+            assert!(!may_start(&args(list), false), "{list:?}");
+        }
+    }
+
+    #[test]
+    fn an_elevated_process_never_updates() {
+        assert!(!may_start(&args(&[]), true));
+        assert!(!may_start(
+            &args(&["oinap-remote://connect?id=oq37kpgczt&pw=x"]),
+            true
+        ));
+    }
+
+    // --- the update directory and files ---
+
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("oinap-update-fs-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_new_file_is_created_exclusively() {
+        let dir = scratch("exclusive");
+        let path = dir.join("a.part");
+        assert!(create_exclusive(&path).is_ok());
+        assert!(
+            create_exclusive(&path).is_err(),
+            "an existing file is not reused"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_in_the_way_is_never_followed() {
+        let dir = scratch("link");
+        let target = dir.join("target");
+        std::fs::write(&target, b"victim").unwrap();
+        let link = dir.join("a.part");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(create_exclusive(&link).is_err());
+        assert_eq!(std::fs::read(&target).unwrap(), b"victim");
+        // A linked directory is not a plain one, and a linked installer is not opened.
+        let linked_dir = dir.join("d");
+        std::os::unix::fs::symlink(&dir, &linked_dir).unwrap();
+        assert!(plain_dir(&dir));
+        assert!(!plain_dir(&linked_dir));
+        assert!(!plain_dir(&dir.join("missing")));
+        let msi = msi_of(b"victim");
+        assert_eq!(
+            open_verified(&link, &msi).err(),
+            Some(UpdateError::Unreadable)
+        );
+    }
+
+    #[test]
+    fn the_hash_is_checked_on_the_handle_that_is_returned() {
+        let dir = scratch("handle");
+        let path = dir.join("a.msi");
+        std::fs::write(&path, b"MSI payload").unwrap();
+        let mut handle = open_verified(&path, &msi_of(b"MSI payload")).unwrap();
+        let mut read_back = Vec::new();
+        use std::io::Seek;
+        handle.rewind().unwrap();
+        handle.read_to_end(&mut read_back).unwrap();
+        assert_eq!(read_back, b"MSI payload");
     }
 
     // --- running version ---

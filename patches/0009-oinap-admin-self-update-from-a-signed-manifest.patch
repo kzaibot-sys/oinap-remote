@@ -94,16 +94,18 @@ index ae2460079c17588ae720a9324f1b619f84403423..2bc1128c8d55baf66ae9a289ae4d40ff
          ]),
        );
 diff --git a/src/core_main.rs b/src/core_main.rs
-index 7e075b238f31fc93961f44dc35b77dc0f8f1002d..8805fafca1f7af9225a6a1f5bbdab0d62356d7ba 100644
+index 7e075b238f31fc93961f44dc35b77dc0f8f1002d..4d5257157ac14005d95860a84089284be11ffe4a 100644
 --- a/src/core_main.rs
 +++ b/src/core_main.rs
-@@ -162,6 +162,9 @@ pub fn core_main() -> Option<CoreMainAction> {
+@@ -162,6 +162,11 @@ pub fn core_main() -> Option<CoreMainAction> {
      if _is_flutter_invoke_new_connection {
          return core_main_invoke_new_connection(std::env::args()).map(CoreMainAction::StartUi);
      }
 +    // Oinap Remote admin: look for a signed update at start and every 6 hours (`src/oinap_update.rs`).
++    // Only the interactive window does (`oinap::update::may_start`): never `--service`, `--server`,
++    // `--cm`, `--oinap-*` or another helper mode, and never with administrator rights.
 +    #[cfg(all(feature = "oinap-admin", feature = "flutter"))]
-+    crate::oinap_update::start();
++    crate::oinap_update::start_for_ui(&std::env::args().skip(1).collect::<Vec<_>>());
      let click_setup = cfg!(windows) && args.is_empty() && crate::common::is_setup(&arg_exe);
      if click_setup && !config::is_disable_installation() {
          args.push("--install".to_owned());

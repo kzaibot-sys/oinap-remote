@@ -2,7 +2,7 @@
 //!
 //! Every decision (signature, flavor, channel, no downgrade, size and hash of the installer, the
 //! URLs) is `oinap::update`, tested in `libs/oinap`. This file moves data: the release request, the
-//! download to `%TEMP%\OinapRemote-<v>.msi.part`, the sidecar `OinapRemote-<v>.msi.json` (the signed
+//! download to `<update dir>\OinapRemote-<v>-<random>.msi.part` (the user's own directory, see [`update_dir`], never a shared temp directory; the name is random and the file is created new), the sidecar `<msi>.json` (the signed
 //! answer, verified again before the installer runs), and `msiexec /i <msi> /qn`. Errors go to the
 //! log; the user is shown nothing. After the update the About window shows
 //! `oinap.update.installed` ([`updated_to`]).
@@ -13,16 +13,22 @@ use hbb_common::{
     log, ResultType,
 };
 use oinap::update::{
-    check_channel, check_file, file_url, installed_note, msi_file_name, may_install,
-    parse_admin_manifest, release_url, AdminManifest, SignedPayload, TrustedKeys,
-    CHECK_INTERVAL_SECS, DEFAULT_CHANNEL, MAX_PAYLOAD_BYTES, RUNNING_VERSION,
+    check_channel, check_file, create_exclusive, file_url, installed_note, may_install, may_start,
+    msi_file_name, msi_name_matches, parse_admin_manifest, plain_dir, release_url, AdminManifest,
+    SignedPayload, TrustedKeys, CHECK_INTERVAL_SECS, DEFAULT_CHANNEL, MAX_PAYLOAD_BYTES,
+    RUNNING_VERSION,
 };
 use std::{
     fs,
     io::{Read, Write},
     path::PathBuf,
+    sync::Mutex,
     time::Duration,
 };
+
+/// Installers whose handle is held open (read sharing only) until the process ends, so the file
+/// that was hashed cannot be replaced while `msiexec` starts.
+static HELD: Mutex<Vec<fs::File>> = Mutex::new(Vec::new());
 
 /// Local option: the channel to follow (`stable` by default).
 const CHANNEL_OPTION: &str = "oinap-channel";
@@ -40,11 +46,43 @@ fn channel() -> String {
     }
 }
 
+/// Whether this process has administrator rights (or SYSTEM). Unknown counts as yes.
+fn elevated() -> bool {
+    #[cfg(windows)]
+    return crate::platform::is_elevated(None).unwrap_or(true);
+    #[cfg(not(windows))]
+    return crate::platform::is_root();
+}
+
+/// The per-user directory of downloaded updates: `%LOCALAPPDATA%\Oinap Remote\update`, made if
+/// missing. It must be a real directory (no link or junction).
+fn update_dir() -> ResultType<PathBuf> {
+    let dir = match std::env::var_os("LOCALAPPDATA") {
+        Some(base) if cfg!(windows) => PathBuf::from(base).join("Oinap Remote").join("update"),
+        _ => Config::path("update"),
+    };
+    fs::create_dir_all(&dir)?;
+    if !plain_dir(&dir) {
+        hbb_common::bail!("{} is not a plain directory", dir.display());
+    }
+    Ok(dir)
+}
+
+/// Starts the checker in the interactive admin window only: `args` are this process's arguments
+/// (`oinap::update::may_start`). The service, the server, the connection manager, `--oinap-*`
+/// commands, every other helper mode and any process with administrator rights do nothing.
+pub fn start_for_ui(args: &[String]) {
+    if may_start(args, elevated()) {
+        start();
+    }
+}
+
 /// Checks at start and every 6 hours, on its own thread. Never shows anything.
-pub fn start() {
+fn start() {
     let spawned = std::thread::Builder::new()
         .name("oinap-update".to_owned())
         .spawn(|| loop {
+            remove_stale_parts();
             // Whatever a previous run downloaded goes first; the window has just opened, so no
             // connection can be running yet.
             install_pending(true);
@@ -60,9 +98,7 @@ pub fn start() {
 
 fn read_bounded(response: impl Read, limit: usize) -> ResultType<String> {
     let mut text = String::new();
-    response
-        .take(limit as u64 + 1)
-        .read_to_string(&mut text)?;
+    response.take(limit as u64 + 1).read_to_string(&mut text)?;
     if text.len() > limit {
         hbb_common::bail!("answer is longer than {limit} bytes");
     }
@@ -85,10 +121,14 @@ fn check_once() -> ResultType<()> {
     let body = read_bounded(response, MAX_PAYLOAD_BYTES * 2)?;
     let manifest = verify_body(&body)?;
     check_channel(&manifest, &wanted).map_err(|e| hbb_common::anyhow::anyhow!("{e}"))?;
-    let msi = msi_path(&manifest);
-    if check_file(&msi, &manifest.msi).is_err() {
-        download(&manifest, &msi)?;
-    }
+    let msi = match ready_file(&manifest)? {
+        Some(msi) => msi,
+        None => {
+            let msi = new_msi_path(&manifest)?;
+            download(&manifest, &msi)?;
+            msi
+        }
+    };
     // The signed answer is what the installer step verifies again.
     fs::write(sidecar_path(&msi), body)?;
     log::info!("oinap update: {} is ready", manifest.version);
@@ -97,13 +137,44 @@ fn check_once() -> ResultType<()> {
 
 /// The signed answer, verified against the pinned keys and the running version.
 fn verify_body(body: &str) -> ResultType<AdminManifest> {
-    let signed = SignedPayload::from_response(body).map_err(|e| hbb_common::anyhow::anyhow!("{e}"))?;
+    let signed =
+        SignedPayload::from_response(body).map_err(|e| hbb_common::anyhow::anyhow!("{e}"))?;
     parse_admin_manifest(&signed, &TrustedKeys::pinned(), RUNNING_VERSION)
         .map_err(|e| hbb_common::anyhow::anyhow!("{e}"))
 }
 
-fn msi_path(manifest: &AdminManifest) -> PathBuf {
-    std::env::temp_dir().join(msi_file_name(manifest))
+fn random_nonce() -> String {
+    format!("{:016x}", hbb_common::rand::random::<u64>())
+}
+
+/// A new, unpredictable name for the installer of `manifest` in the update directory.
+fn new_msi_path(manifest: &AdminManifest) -> ResultType<PathBuf> {
+    let name = msi_file_name(manifest, &random_nonce())
+        .ok_or_else(|| hbb_common::anyhow::anyhow!("no installer name"))?;
+    Ok(update_dir()?.join(name))
+}
+
+/// An installer already downloaded for this manifest that is still the signed file.
+fn ready_file(manifest: &AdminManifest) -> ResultType<Option<PathBuf>> {
+    for entry in fs::read_dir(update_dir()?)?.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if msi_name_matches(&name, manifest) && check_file(&entry.path(), &manifest.msi).is_ok() {
+            return Ok(Some(entry.path()));
+        }
+    }
+    Ok(None)
+}
+
+/// Removes `.part` files left by a download that did not finish. `remove_file` removes a link
+/// itself and never follows it.
+fn remove_stale_parts() {
+    if let Ok(entries) = update_dir().and_then(|dir| Ok(fs::read_dir(dir)?)) {
+        for entry in entries.flatten() {
+            if entry.file_name().to_string_lossy().ends_with(PART_SUFFIX) {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
 }
 
 fn sidecar_path(msi: &std::path::Path) -> PathBuf {
@@ -127,7 +198,9 @@ fn download(manifest: &AdminManifest, msi: &std::path::Path) -> ResultType<()> {
         }
         // One byte past the signed size tells "exactly" from "more".
         let mut limited = response.take(manifest.msi.size + 1);
-        let mut file = fs::File::create(&part)?;
+        // A leftover `.part` is removed (a link is removed, never followed); the new one must not exist.
+        let _ = fs::remove_file(&part);
+        let mut file = create_exclusive(&part)?;
         std::io::copy(&mut limited, &mut file)?;
         file.flush()?;
         drop(file);
@@ -145,10 +218,10 @@ fn download(manifest: &AdminManifest, msi: &std::path::Path) -> ResultType<()> {
 /// when the last window closes. The sidecar is verified again and the file is hashed again right
 /// before `msiexec`; a leftover that fails is deleted.
 pub fn install_pending(idle: bool) {
-    if !idle {
+    if !idle || elevated() {
         return;
     }
-    let Ok(entries) = fs::read_dir(std::env::temp_dir()) else {
+    let Ok(entries) = update_dir().and_then(|dir| Ok(fs::read_dir(dir)?)) else {
         return;
     };
     for entry in entries.flatten() {
@@ -163,14 +236,22 @@ pub fn install_pending(idle: bool) {
             .and_then(|body| verify_body(&body))
             .and_then(|m| {
                 // The file name must be the one this manifest names.
-                if msi.file_name().map(|n| n.to_string_lossy().into_owned()) != Some(msi_file_name(&m)) {
+                if !msi
+                    .file_name()
+                    .is_some_and(|n| msi_name_matches(&n.to_string_lossy(), &m))
+                {
                     hbb_common::bail!("installer name differs from the manifest");
                 }
-                may_install(&m, RUNNING_VERSION, &msi).map_err(|e| hbb_common::anyhow::anyhow!("{e}"))?;
-                Ok(m)
+                // The hash is checked on an open handle that stays open until the process ends.
+                let held = may_install(&m, RUNNING_VERSION, &msi)
+                    .map_err(|e| hbb_common::anyhow::anyhow!("{e}"))?;
+                Ok((m, held))
             });
         match outcome {
-            Ok(manifest) => {
+            Ok((manifest, held)) => {
+                if let Ok(mut all) = HELD.lock() {
+                    all.push(held);
+                }
                 run_installer(&manifest, &msi);
                 return;
             }
@@ -200,7 +281,10 @@ fn run_installer(manifest: &AdminManifest, msi: &std::path::Path) {
 
 #[cfg(not(windows))]
 fn run_installer(manifest: &AdminManifest, _msi: &std::path::Path) {
-    log::info!("oinap update: {} is ready (the installer is Windows only)", manifest.version);
+    log::info!(
+        "oinap update: {} is ready (the installer is Windows only)",
+        manifest.version
+    );
 }
 
 /// When the last window closes: installs a downloaded update if no connection is open.

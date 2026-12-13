@@ -54,7 +54,10 @@ pub fn run() -> Option<crate::core_main::CoreMainAction> {
     };
     let next = plan(std::io::stdin(), &token, |uri| {
         // The link carries the password and the link secret: it is logged redacted only.
-        log::info!("oinap-connect: link for the running client: {}", oinap::connect::redact_uri(uri));
+        log::info!(
+            "oinap-connect: link for the running client: {}",
+            oinap::connect::redact_uri(uri)
+        );
         if send_uni_link(uri.to_owned()).is_none() {
             Handoff::Delivered
         } else {
@@ -65,6 +68,8 @@ pub fn run() -> Option<crate::core_main::CoreMainAction> {
         Ok(Next::Done) => None,
         Ok(Next::OpenHere { uri }) => {
             std::env::set_var(BOOT_URI_ENV, uri);
+            // This process is the interactive window: it looks for updates too.
+            crate::oinap_update::start_for_ui(&[]);
             Some(CoreMainAction::StartUi(Vec::new()))
         }
         Err(err) => fail(err.reason()),
