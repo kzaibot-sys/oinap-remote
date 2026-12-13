@@ -15,31 +15,78 @@ Station flavor (feature oinap-station), against the player at the club PC:
   the pipe stays open. The admin flavor keeps upstream's rules;
 - privacy-mode-impl-key no longer switches the privacy mode implementation
   while privacy mode is pinned off (it ran before the pinned keys are dropped);
-- core_main: started with anything but the service's and agent's arguments
-  (oinap::station::LAUNCH_ARGS, --oinap-*), no arguments included, the
-  process exits with code 0 before any window;
+- core_main: unless the whole argument list is exactly one of
+  oinap::station::LAUNCH_SHAPES (--service, --server, --check-hwcodec-config,
+  --cm, --silent-install, --uninstall, --get-id, --version) and the process
+  token may run it (--service/--server/--check-hwcodec-config only as
+  LocalSystem, install/uninstall as an administrator), the process exits with
+  code 0 before any window; a process that reaches StartUi as anything but
+  --cm exits too. Agent commands get exact shapes when their handlers land;
+- --service-control (handled in main.rs before core_main in the build
+  without flutter) runs only for an administrator or SYSTEM
+  (oinap::station::service_control_allowed);
+- the service's _service pipe (Close, SAS, UserSid) takes only SYSTEM and
+  elevated administrators (oinap::ipc_guard::service_pipe_allowed), not any
+  process in the active session;
 - install: C:\Program Files\Oinap\remote, no desktop/Start menu/tray/uninstall
   shortcuts, no URI scheme, no remote printer, no virtual display driver;
   the inbound firewall rule gets remoteip=localsubnet.
 
 diff --git a/src/core_main.rs b/src/core_main.rs
-index 25d2085dec6ee6acfaf5023e2c1319cfee849ffe..194768d6345d2794e6145b8bcee109415a962c8e 100644
+index 25d2085dec6ee6acfaf5023e2c1319cfee849ffe..906f42235943ccd0f1d72a172542c9429dbc1ad5 100644
 --- a/src/core_main.rs
 +++ b/src/core_main.rs
-@@ -43,6 +43,13 @@ fn finish_macos_update(result: hbb_common::ResultType<()>) -> Option<CoreMainAct
+@@ -43,6 +43,17 @@ fn finish_macos_update(result: hbb_common::ResultType<()>) -> Option<CoreMainAct
  /// If it returns [`Some`], the action determines whether to start the UI or report failure.
  #[cfg(not(any(target_os = "android", target_os = "ios")))]
  pub fn core_main() -> Option<CoreMainAction> {
-+    // Oinap Remote station: the player cannot open the program. Started with anything but the
-+    // service's own and the agent's arguments (`oinap::station::LAUNCH_ARGS`, `--oinap-*`), no
-+    // arguments included, the process exits with code 0 before any window or IPC.
++    // Oinap Remote station: the player cannot open the program. Unless the whole argument list is
++    // exactly one of `oinap::station::LAUNCH_SHAPES` and this process's token may run it
++    // (`--service`/`--server` only as LocalSystem), the process exits with code 0 before any
++    // window or IPC. No arguments, extra arguments and flags later in argv all exit.
 +    #[cfg(feature = "oinap-station")]
-+    if !oinap::station::launch_allowed(std::env::args().nth(1).as_deref()) {
++    if !oinap::station::launch_allowed(
++        &std::env::args().skip(1).collect::<Vec<_>>(),
++        oinap_station_token(),
++    ) {
 +        std::process::exit(0);
 +    }
      // Before global_init: with drm its is_x11() can read Config (allow-drm-capture), and Config
      // loads from a path named after the custom client's app name. global_init's first two steps
      // run first, for the custom client: its signature check uses libsodium, and the probe child
+@@ -736,6 +747,12 @@ pub fn core_main() -> Option<CoreMainAction> {
+         }
+     }
+     //_async_logger_holder.map(|x| x.flush());
++    // Oinap Remote station: only the connection manager opens a window; anything else that was
++    // not dispatched above exits.
++    #[cfg(feature = "oinap-station")]
++    if !oinap::station::ui_allowed(&args) {
++        std::process::exit(0);
++    }
+     #[cfg(feature = "flutter")]
+     return Some(CoreMainAction::StartUi(flutter_args));
+     #[cfg(not(feature = "flutter"))]
+@@ -871,6 +888,19 @@ fn try_send_by_dbus(uni_links: String) -> Option<Vec<String>> {
+     }
+ }
+ 
++/// The token of this process for the station's launch gate (`oinap::station::launch_allowed`).
++/// A token that cannot be read counts as a user.
++#[cfg(feature = "oinap-station")]
++fn oinap_station_token() -> oinap::ipc_guard::IpcPeer {
++    #[cfg(windows)]
++    return oinap::ipc_guard::peer_from_token(
++        Some(crate::platform::is_root()),
++        crate::platform::is_elevated(None).ok(),
++    );
++    #[cfg(not(windows))]
++    oinap::ipc_guard::peer_from_uid(crate::platform::is_root().then_some(0))
++}
++
+ #[cfg(not(any(target_os = "android", target_os = "ios")))]
+ fn is_root() -> bool {
+     #[cfg(windows)]
 diff --git a/src/ipc.rs b/src/ipc.rs
 index 41a02e200668b382012bb4c1d7c3f4a26b2261d4..472460d6788d8ef7853a1d84f90e4e50e6fd17d2 100644
 --- a/src/ipc.rs
@@ -165,7 +212,7 @@ index 41a02e200668b382012bb4c1d7c3f4a26b2261d4..472460d6788d8ef7853a1d84f90e4e50
                  #[cfg(all(target_os = "linux", feature = "drm"))]
                  let drm_capture_was_on = crate::platform::linux::drm_capture_enabled();
 diff --git a/src/ipc/auth.rs b/src/ipc/auth.rs
-index 3266e8d9835a25d0b2d5671562a4a5a2d252c005..7863ef37fac389b4c334f8bb4cc918004615ca4d 100644
+index 3266e8d9835a25d0b2d5671562a4a5a2d252c005..5f95c1d29365e5179e3964cef84986386fd38145 100644
 --- a/src/ipc/auth.rs
 +++ b/src/ipc/auth.rs
 @@ -764,7 +764,8 @@ where
@@ -178,8 +225,26 @@ index 3266e8d9835a25d0b2d5671562a4a5a2d252c005..7863ef37fac389b4c334f8bb4cc91800
          let pipe_handle = self.inner.get_ref().as_raw_handle();
          if pipe_handle.is_null() {
              return None;
+@@ -869,6 +870,17 @@ impl ConnectionTmpl<parity_tokio_ipc::Connection> {
+             peer_session_id,
+             expected_active_session_id,
+         );
++        // Oinap Remote station: the `_service` pipe (Close stops the service; SAS; UserSid) takes
++        // only SYSTEM and elevated administrators, not any process in the active session.
++        #[cfg(feature = "oinap")]
++        let authorized = oinap::ipc_guard::service_pipe_allowed(
++            oinap::flavor(),
++            authorized,
++            oinap::ipc_guard::peer_from_token(
++                peer_is_system,
++                peer_pid.and_then(|pid| crate::platform::windows::is_elevated(Some(pid)).ok()),
++            ),
++        );
+         if !authorized {
+             if let (Some(pid), Some(Err(err))) = (peer_pid, peer_is_system_result.as_ref()) {
+                 log::debug!(
 diff --git a/src/platform/windows.rs b/src/platform/windows.rs
-index 0534806b99f615352246a6d82efb181b1cb4ab9e..6e7572344bba4c1d0631852911b3df0ec9dc8caa 100644
+index 0534806b99f615352246a6d82efb181b1cb4ab9e..cc1422d55f95b4fb8b452e921d95a8413f70727b 100644
 --- a/src/platform/windows.rs
 +++ b/src/platform/windows.rs
 @@ -1393,6 +1393,10 @@ pub fn get_install_options() -> String {
@@ -295,6 +360,22 @@ index 0534806b99f615352246a6d82efb181b1cb4ab9e..6e7572344bba4c1d0631852911b3df0e
  {dels}
  {import_config}
  {after_install}
+@@ -4070,6 +4105,15 @@ pub fn handle_service_control() -> Option<std::process::ExitCode> {
+     if std::env::args_os().nth(1).as_deref() != Some(std::ffi::OsStr::new("--service-control")) {
+         return None;
+     }
++    // Oinap Remote station: only an administrator or SYSTEM (the install script) controls the
++    // service; anyone else exits with code 0.
++    #[cfg(feature = "oinap-station")]
++    if !oinap::station::service_control_allowed(oinap::ipc_guard::peer_from_token(
++        Some(is_root()),
++        is_elevated(None).ok(),
++    )) {
++        return Some(std::process::ExitCode::SUCCESS);
++    }
+     extern "C" {
+         fn run_service_control() -> u32;
+     }
 diff --git a/src/virtual_display_manager.rs b/src/virtual_display_manager.rs
 index e21ff39f60e037861c0943e5b750376b795e050a..74a5b6f1378bd7764d0e68b00998ddb99712b59f 100644
 --- a/src/virtual_display_manager.rs

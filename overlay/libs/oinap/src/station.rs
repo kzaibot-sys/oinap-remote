@@ -2,35 +2,86 @@
 //! is installed. Used by patch `oinap-station-hardening` (`src/core_main.rs`,
 //! `src/platform/windows.rs`).
 
-/// First arguments the station process runs with: the service and what it starts in the
-/// player's session (`--server`, `--cm`, `--terminal-helper`, `--check-hwcodec-config`), the
-/// agent's commands, and install/uninstall. Anything else, no arguments included, exits at once.
-pub const LAUNCH_ARGS: &[&str] = &[
-    "--service",
-    "--server",
-    "--cm",
-    "--terminal-helper",
-    "--check-hwcodec-config",
-    "--service-control",
-    "--silent-install",
-    "--uninstall",
-    "--get-id",
-    "--version",
+use crate::ipc_guard::IpcPeer;
+
+/// What a station process may be started as. Each command has one exact argument list
+/// ([`launch_command`]); anything else, no arguments included, exits at once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Launch {
+    /// `--service`: the Windows service (LocalSystem).
+    Service,
+    /// `--server`: started by the service in the player's session, as LocalSystem.
+    Server,
+    /// `--check-hwcodec-config`: started by `--server` (so LocalSystem) to probe the encoders.
+    CheckHwcodec,
+    /// `--cm`: the connection manager window the server starts in the player's session.
+    ConnectionManager,
+    /// `--silent-install`: the agent installs the station.
+    SilentInstall,
+    /// `--uninstall`: the agent removes the station.
+    Uninstall,
+    /// `--get-id`: prints the station's ID.
+    GetId,
+    /// `--version`: prints the version.
+    Version,
+}
+
+/// The exact argument lists (after the executable) a station runs with. Agent commands
+/// (`--oinap-apply`, ...) are added here, each with its exact shape, when its handler lands
+/// (Task 5); there is no prefix match.
+pub const LAUNCH_SHAPES: &[(&[&str], Launch)] = &[
+    (&["--service"], Launch::Service),
+    (&["--server"], Launch::Server),
+    (&["--check-hwcodec-config"], Launch::CheckHwcodec),
+    (&["--cm"], Launch::ConnectionManager),
+    (&["--silent-install"], Launch::SilentInstall),
+    (&["--uninstall"], Launch::Uninstall),
+    (&["--get-id"], Launch::GetId),
+    (&["--version"], Launch::Version),
 ];
 
-/// Prefix of the agent's commands (`--oinap-apply`, `--oinap-status`, ...; Task 5).
-pub const OINAP_ARG_PREFIX: &str = "--oinap-";
+/// The command `args` (the arguments after the executable) start, if they are exactly one of
+/// [`LAUNCH_SHAPES`]. An extra argument anywhere (`--server --connect X`, `--cm --file-transfer`)
+/// is no command at all.
+pub fn launch_command<S: AsRef<str>>(args: &[S]) -> Option<Launch> {
+    LAUNCH_SHAPES.iter().find_map(|(shape, launch)| {
+        (shape.len() == args.len() && shape.iter().zip(args).all(|(a, b)| *a == b.as_ref()))
+            .then_some(*launch)
+    })
+}
 
-/// Whether a station process started with first argument `first` may run.
-/// `false`: the process exits with code 0 before any window opens.
-pub fn launch_allowed(first: Option<&str>) -> bool {
-    let Some(first) = first else {
-        return false;
-    };
-    LAUNCH_ARGS.contains(&first)
-        || first
-            .strip_prefix(OINAP_ARG_PREFIX)
-            .is_some_and(|rest| !rest.is_empty())
+impl Launch {
+    /// Whether a process whose token is `token` may run this command. The service, the server
+    /// and its encoder probe run only as LocalSystem (a player starting `--server` would get a
+    /// second, unprivileged server); install and uninstall need an administrator.
+    pub fn token_allowed(self, token: IpcPeer) -> bool {
+        match self {
+            Launch::Service | Launch::Server | Launch::CheckHwcodec => token == IpcPeer::System,
+            Launch::SilentInstall | Launch::Uninstall => {
+                matches!(token, IpcPeer::System | IpcPeer::Administrators)
+            }
+            Launch::ConnectionManager | Launch::GetId | Launch::Version => true,
+        }
+    }
+}
+
+/// Whether a station process started with `args` (after the executable) by a process whose
+/// token is `token` may run. `false`: it exits with code 0 before any window or IPC.
+pub fn launch_allowed<S: AsRef<str>>(args: &[S], token: IpcPeer) -> bool {
+    launch_command(args).is_some_and(|launch| launch.token_allowed(token))
+}
+
+/// Whether a station process that reaches the end of `core_main` without being dispatched may
+/// open a window: only the connection manager. `args` as `core_main` collected them.
+pub fn ui_allowed<S: AsRef<str>>(args: &[S]) -> bool {
+    launch_command(args) == Some(Launch::ConnectionManager)
+}
+
+/// Whether `--service-control <operation> ...` may run. It is not a station launch shape: the
+/// build without flutter handles it in `main.rs` before `core_main` (the install script calls it
+/// to create or remove the service). On a station only an administrator or SYSTEM may run it.
+pub fn service_control_allowed(token: IpcPeer) -> bool {
+    matches!(token, IpcPeer::System | IpcPeer::Administrators)
 }
 
 /// Install directory under `program_files` (`%ProgramFiles%`): `<program_files>\Oinap\remote`.
@@ -46,42 +97,111 @@ pub const INBOUND_FIREWALL_RULE_SUFFIX: &str = " remoteip=localsubnet";
 mod tests {
     use super::*;
 
+    const ALL_TOKENS: [IpcPeer; 3] = [IpcPeer::System, IpcPeer::Administrators, IpcPeer::User];
+
+    fn allowed_for_any(args: &[&str]) -> bool {
+        ALL_TOKENS.iter().any(|t| launch_allowed(args, *t))
+    }
+
     #[test]
     fn player_cannot_open_the_program() {
-        for first in [
-            None,
-            Some(""),
-            Some("--password"),
-            Some("--set-id"),
-            Some("--option"),
-            Some("--config"),
-            Some("--tray"),
-            Some("--install"),
-            Some("--connect"),
-            Some("--elevate"),
-            Some("--run-as-system"),
-            Some("--portable-service"),
-            Some("--import-config"),
-            Some("--whiteboard"),
-            Some("--update"),
-            Some("oinap-remote://connect?id=x"),
-            Some("--SERVER"),
-            Some("--server2"),
-            Some("--oinap-"),
-            Some("-oinap-apply"),
+        for args in [
+            &[][..],
+            &[""],
+            &["--password", "x"],
+            &["--set-id", "x"],
+            &["--option", "k", "v"],
+            &["--config", "x"],
+            &["--tray"],
+            &["--install"],
+            &["--connect", "123"],
+            &["--elevate"],
+            &["--run-as-system"],
+            &["--portable-service"],
+            &["--import-config", "x"],
+            &["--whiteboard"],
+            &["--update"],
+            &["--terminal-helper", "a", "b", "1", "1", "1"],
+            &["oinap-remote://connect?id=x"],
+            &["--SERVER"],
+            &["--server2"],
         ] {
-            assert!(!launch_allowed(first), "{first:?}");
+            assert!(!allowed_for_any(args), "{args:?}");
+            assert!(!ui_allowed(args), "{args:?}");
         }
     }
 
     #[test]
-    fn service_and_agent_commands_run() {
-        for arg in LAUNCH_ARGS {
-            assert!(launch_allowed(Some(arg)), "{arg}");
+    fn launch_gate_bypasses_are_refused() {
+        for args in [
+            // `--connect`, `--file-transfer`, ... are found anywhere in argv by core_main.
+            &["--server", "--connect", "X"][..],
+            &["--server", "--noinstall"],
+            &["--cm", "--file-transfer", "X"],
+            &["--cm", "--terminal-admin", "X"],
+            &["--get-id", "--file-transfer", "X"],
+            &["--version", "--terminal-admin", "X"],
+            &["--cm", "--elevate"],
+            &["--cm", "--run-as-system"],
+            &["--cm", "--quick_support"],
+            &["--server", "--no-server"],
+            &["--silent-install", "--debug"],
+            // No prefix match for agent commands, and service control is not a station command.
+            &["--oinap-x"],
+            &["--oinap-apply"],
+            &["--oinap-"],
+            &["--service-control"],
+            &["--service-control", "remove", "Oinap Remote"],
+            &["\"--service-control\""],
+            &["\"--cm\""],
+            &[" --cm"],
+            &["--cm "],
+        ] {
+            assert!(!allowed_for_any(args), "{args:?}");
+            assert!(!ui_allowed(args), "{args:?}");
         }
-        for arg in ["--oinap-apply", "--oinap-status", "--oinap-close-all"] {
-            assert!(launch_allowed(Some(arg)), "{arg}");
+    }
+
+    #[test]
+    fn launch_decision_table() {
+        use IpcPeer::*;
+        // (args, System, Administrators, User)
+        let table: &[(&[&str], bool, bool, bool)] = &[
+            (&["--service"], true, false, false),
+            (&["--server"], true, false, false),
+            (&["--check-hwcodec-config"], true, false, false),
+            (&["--silent-install"], true, true, false),
+            (&["--uninstall"], true, true, false),
+            (&["--cm"], true, true, true),
+            (&["--get-id"], true, true, true),
+            (&["--version"], true, true, true),
+        ];
+        for (args, system, admins, user) in table {
+            assert_eq!(launch_allowed(args, System), *system, "{args:?} System");
+            assert_eq!(
+                launch_allowed(args, Administrators),
+                *admins,
+                "{args:?} Admins"
+            );
+            assert_eq!(launch_allowed(args, User), *user, "{args:?} User");
         }
+        assert_eq!(table.len(), LAUNCH_SHAPES.len());
+    }
+
+    #[test]
+    fn service_control_needs_an_administrator() {
+        assert!(service_control_allowed(IpcPeer::System));
+        assert!(service_control_allowed(IpcPeer::Administrators));
+        assert!(!service_control_allowed(IpcPeer::User));
+    }
+
+    #[test]
+    fn only_the_connection_manager_opens_a_window() {
+        assert!(ui_allowed(&["--cm"]));
+        for (shape, launch) in LAUNCH_SHAPES {
+            assert_eq!(ui_allowed(shape), *launch == Launch::ConnectionManager);
+        }
+        assert!(ui_allowed(&["--cm".to_owned()]));
     }
 
     #[test]

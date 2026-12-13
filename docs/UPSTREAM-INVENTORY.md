@@ -113,10 +113,10 @@ Constraints (блокировка ввода, приватность, тунне
   `get_oinap_view_password_h1` (`libs/hbb_common/src/config.rs`, под `feature = "oinap"`, тесты
   `config::oinap_view_password_tests`). Если соль сменится, вход по паролю просмотра перестанет проходить (отказ, не
   обход), агент поставит пароли заново.
-- `connection.rs:2808` `oinap_validate_password`: `validate_password` (пароль управления) и h1 просмотра под тем же
+- `connection.rs:2817` `oinap_validate_password`: `validate_password` (пароль управления) и h1 просмотра под тем же
   условием `permanent_enabled() || allow_permanent_password` → `oinap::grant::tier_for_login`.
-- `connection.rs:2824` `oinap_conn_kind`: вид входа; терминал с `os_login.username` — это `--terminal-admin`.
-- `connection.rs:1974` → `:2846` `oinap_apply_grant` в начале `send_logon_response_and_keep_alive` (сюда приходят все
+- `connection.rs:2833` `oinap_conn_kind`: вид входа; терминал с `os_login.username` — это `--terminal-admin`.
+- `connection.rs:1974` → `:2855` `oinap_apply_grant` в начале `send_logon_response_and_keep_alive` (сюда приходят все
   пути авторизации: пароль, клик в CM, недавняя сессия, switch sides, учётные данные Windows). Нет `Tier` → отказ
   `oinap.err.disabled`; `Err(ViewOnly)` → `oinap.err.viewOnly`; иначе флаги соединения `&=` `Grant`. Для
   `TerminalAdmin` токен терминала `SelfUser` (служба), проверка учётных данных Windows не выполняется.
@@ -143,6 +143,20 @@ Constraints (блокировка ввода, приватность, тунне
 | удалённый принтер (`enable-remote-printer`) | `PrinterData` `:1263` | `Grant.remote_printer` через `option_allowed` | нет | нет |
 
 Таблица — тест `grant::tests::option_gate_decision_table`.
+
+**Сделано (Task 4, fix round 1):**
+
+- Запись пароля просмотра — `<отпечаток соли>.<хранилище>` (`oinap::grant::view_password_record`, отпечаток — 16 hex
+  от SHA-256 соли с доменом, `config.rs` `oinap_salt_fingerprint`). Сменилась соль — запись читается как пустая:
+  `oinap-view-password-set` = `N`, входа по паролю просмотра нет, агент ставит пароль заново.
+- Пароли просмотра и управления различаются (`oinap::grant::password_distinct`, сравниваются h1 с одной солью):
+  `Config::set_oinap_view_password` отказывает, если совпадает с постоянным (локальным или предустановленным);
+  `Config::set_permanent_password` (`config.rs:1511`, под `feature = "oinap"`) отказывает, если совпадает с паролем
+  просмотра. Через IPC это ответ `N` / ошибка установки постоянного пароля.
+- `connection.rs:3037`: `reset_session_scope_for_login` сбрасывает и `oinap_tier`.
+- `connection.rs:4278`, `:4379` → `:2582` `oinap_inbound_audio_allowed`: звук контроллера (`Misc::AudioFormat`,
+  `AudioFrame`, голосовой вызов) играет на станции только при `Grant.audio` (`oinap::grant::inbound_audio_allowed`);
+  у просмотра его нет.
 
 ## 5. Сервер IPC службы: запись настроек
 
@@ -182,6 +196,12 @@ Global Constraints.
   `Config(("oinap-view-password-set", None))` → `Y`/`N` (патч паролей).
 - `ipc.rs:1231`: `privacy-mode-impl-key` не переключает реализацию режима приватности, пока он закреплён выключенным
   (раньше переключение шло до того, как `update_options` отбрасывает закреплённые ключи).
+- `ipc/auth.rs:876` (`service_authorization_status_for_session`, его использует только канал `_service` службы,
+  `platform/windows.rs` `authorize_service_scoped_ipc_connection`): на станции, кроме проверки сессии upstream, клиент
+  должен быть SYSTEM или повышенным администратором (`oinap::ipc_guard::service_pipe_allowed`, токен по
+  `peer_from_token`). Канал принимает `Close` (останавливает службу), `SAS`, `UserSid`. Сама
+  `is_allowed_windows_session_scoped_peer` не меняется: её же зовёт проверка главного канала, а там пользовательский CM
+  должен проходить (его запросы фильтрует `oinap_ipc_allowed`).
 - Не сделано, Task 5: запись пароля управления через IPC упирается в `disable-change-permanent-password=Y`
   (`Config::set_permanent_password` сам отказывает). Для `--oinap-apply` нужен обход этого запрета только для
   `System`/`Administrators` (теперь их отличает охранник).
@@ -203,10 +223,19 @@ Global Constraints.
 **Решение (Task 4/8):** `--oinap-apply`, `--oinap-status`, `--oinap-close-all` добавляются в ту же цепочку `if`
 до ветки `--password`. `--update` в сборках `oinap` отключается (обновляет агент / самообновление «админ»).
 
-**Сделано (Task 4):** в начале `core_main` (`:50`) станция завершает процесс с кодом 0, если первый аргумент не из
-`oinap::station::LAUNCH_ARGS` (`--service`, `--server`, `--cm`, `--terminal-helper`, `--check-hwcodec-config`,
-`--service-control`, `--silent-install`, `--uninstall`, `--get-id`, `--version`) и не `--oinap-…`. Без аргументов,
-с `--password`, `--set-id`, `--option`, `--tray`, `--elevate`, ссылкой `oinap-remote://` окно не открывается. Установка
+**Сделано (Task 4, fix round 1):** в начале `core_main` (`:51`) станция завершает процесс с кодом 0, если весь список
+аргументов не совпадает точно с одной из форм `oinap::station::LAUNCH_SHAPES` (`--service`, `--server`,
+`--check-hwcodec-config`, `--cm`, `--silent-install`, `--uninstall`, `--get-id`, `--version`, каждая без
+дополнительных аргументов) или токен процесса (`:894` `oinap_station_token`: `is_root` / `is_elevated`) не может её
+запускать (`Launch::token_allowed`: `--service`, `--server`, `--check-hwcodec-config` — только LocalSystem; установка
+и удаление — администратор; `--cm`, `--get-id`, `--version` — кто угодно). Значит, без аргументов, с `--password`,
+`--set-id`, `--option`, `--tray`, `--elevate`, `--service-control`, `--terminal-helper` (на станции терминал идёт от
+службы, без помощника), ссылкой `oinap-remote://`, а также `--server --connect X`, `--cm --file-transfer X` и любым
+флагом дальше в argv окно не открывается. Команды агента (`--oinap-*`) добавляются точными формами вместе с
+обработчиками (Task 5), префикса нет. Перед `StartUi` (`:753`) станция ещё раз выходит, если это не `--cm`
+(`oinap::station::ui_allowed`). `--service-control` обрабатывается в `main.rs` до `core_main` только в сборке без
+flutter: на станции `platform/windows.rs:4111` (`handle_service_control`) пускает его только администратору или SYSTEM
+(`oinap::station::service_control_allowed`), иначе выход с кодом 0. Установка
 (`platform/windows.rs`): `C:\Program Files\Oinap\remote`, без ярлыков (рабочий стол, «Пуск», автозапуск трея,
 ярлык удаления в папке), без схемы URI, без принтера, без драйвера виртуального дисплея
 (`is_virtual_display_supported() == false`), входящее правило брандмауэра с `remoteip=localsubnet`.

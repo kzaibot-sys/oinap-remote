@@ -220,6 +220,35 @@ pub fn switch_allowed(grant: Option<&Grant>, name: &str, enabled: bool) -> bool 
     !enabled || grant.is_some_and(|g| g.allows(name))
 }
 
+/// Whether the controller's microphone may play on the station (`Misc::AudioFormat`,
+/// `Message::AudioFrame` from the peer): the grant's audio flag. A view login cannot make sound
+/// in the club.
+pub fn inbound_audio_allowed(grant: Option<&Grant>) -> bool {
+    grant.is_some_and(|g| g.audio)
+}
+
+/// Whether a station password with hash `new_h1` may be stored next to the other station password
+/// `other_h1` (same salt). The view and control passwords must differ, or the view password would
+/// log in with control.
+pub fn password_distinct(new_h1: &[u8; 32], other_h1: Option<&[u8; 32]>) -> bool {
+    other_h1 != Some(new_h1)
+}
+
+/// The value stored in [`VIEW_PASSWORD_OPTION`]: the fingerprint of the salt the hash was made
+/// with, a `.`, and the hashed storage. The fingerprint is hex, the storage never starts empty.
+pub fn view_password_record(salt_fingerprint: &str, storage: &str) -> String {
+    format!("{salt_fingerprint}.{storage}")
+}
+
+/// The hashed storage in `record`, if it was made with the salt whose fingerprint is
+/// `salt_fingerprint`. A record made with another salt cannot match any login: it reads as unset,
+/// so the agent sees `oinap-view-password-set = N` and sets the password again.
+pub fn view_password_storage<'a>(record: &'a str, salt_fingerprint: &str) -> Option<&'a str> {
+    let (fingerprint, storage) = record.split_once('.')?;
+    (!fingerprint.is_empty() && fingerprint == salt_fingerprint && !storage.is_empty())
+        .then_some(storage)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -233,6 +262,44 @@ mod tests {
         ConnKind::ViewCamera,
         ConnKind::Rdp,
     ];
+
+    #[test]
+    fn view_password_record_is_bound_to_the_salt() {
+        let record = view_password_record("0123456789abcdef", "01STORAGE+/=");
+        assert_eq!(
+            view_password_storage(&record, "0123456789abcdef"),
+            Some("01STORAGE+/=")
+        );
+        // The salt changed: the stored hash can no longer match a login, report it unset.
+        assert_eq!(view_password_storage(&record, "fedcba9876543210"), None);
+        assert_eq!(view_password_storage(&record, ""), None);
+        assert_eq!(view_password_storage("", "0123456789abcdef"), None);
+        // A record without a fingerprint (or with an empty storage) is no password.
+        assert_eq!(view_password_storage("01STORAGE", "0123456789abcdef"), None);
+        assert_eq!(
+            view_password_storage("0123456789abcdef.", "0123456789abcdef"),
+            None
+        );
+        assert_eq!(view_password_storage(".01STORAGE", ""), None);
+    }
+
+    #[test]
+    fn view_and_control_passwords_must_differ() {
+        let a = [1u8; 32];
+        let b = [2u8; 32];
+        assert!(!password_distinct(&a, Some(&a)));
+        assert!(password_distinct(&a, Some(&b)));
+        assert!(password_distinct(&a, None));
+    }
+
+    #[test]
+    fn view_cannot_play_sound_on_the_station() {
+        let view = grant(Tier::View, ConnKind::Desktop).unwrap();
+        let control = grant(Tier::Control, ConnKind::Desktop).unwrap();
+        assert!(!inbound_audio_allowed(Some(&view)));
+        assert!(inbound_audio_allowed(Some(&control)));
+        assert!(!inbound_audio_allowed(None));
+    }
 
     #[test]
     fn view_desktop_is_video_only() {

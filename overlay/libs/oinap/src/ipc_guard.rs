@@ -81,6 +81,14 @@ pub fn ipc_request_allowed(f: Flavor, peer: IpcPeer, req: IpcRequest<'_>) -> boo
     }
 }
 
+/// Whether the service's `_service` pipe (Windows) handles a client `peer` that upstream's
+/// session check `session_scoped_ok` accepted. That pipe takes `Close` (stops the service), `SAS`
+/// and `UserSid` (moves the server to another session); upstream lets any process in the active
+/// session send them. On a station only SYSTEM (the server) and elevated administrators may.
+pub fn service_pipe_allowed(f: Flavor, session_scoped_ok: bool, peer: IpcPeer) -> bool {
+    session_scoped_ok && ipc_write_allowed(f, peer)
+}
+
 /// The peer from a Windows client process token. `None` (token unreadable) counts as no.
 pub fn peer_from_token(is_system: Option<bool>, is_elevated_admin: Option<bool>) -> IpcPeer {
     if is_system == Some(true) {
@@ -121,6 +129,33 @@ mod tests {
             IpcRequest::OptionsWrite,
             IpcRequest::Other,
         ]
+    }
+
+    #[test]
+    fn service_pipe_decision_table() {
+        use IpcPeer::*;
+        // (flavor, upstream session check passed, peer, allowed)
+        let table = [
+            (Flavor::Station, true, System, true),
+            (Flavor::Station, true, Administrators, true),
+            (Flavor::Station, true, User, false),
+            (Flavor::Station, false, System, false),
+            (Flavor::Station, false, Administrators, false),
+            (Flavor::Station, false, User, false),
+            (Flavor::Admin, true, System, true),
+            (Flavor::Admin, true, Administrators, true),
+            (Flavor::Admin, true, User, true),
+            (Flavor::Admin, false, System, false),
+            (Flavor::Admin, false, Administrators, false),
+            (Flavor::Admin, false, User, false),
+        ];
+        for (f, upstream, peer, allowed) in table {
+            assert_eq!(
+                service_pipe_allowed(f, upstream, peer),
+                allowed,
+                "{f:?} {upstream} {peer:?}"
+            );
+        }
     }
 
     #[test]
