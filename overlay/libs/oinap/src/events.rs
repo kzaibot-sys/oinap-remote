@@ -469,25 +469,38 @@ mod tests {
         /// test directory the shape the station gives its own.
         #[cfg(windows)]
         fn own_like_the_station(dir: &Path) {
-            for args in [
-                &["/setowner", "*S-1-5-32-544"][..],
-                &[
-                    "/inheritance:r",
-                    "/grant:r",
-                    "*S-1-5-18:(OI)(CI)F",
-                    "*S-1-5-32-544:(OI)(CI)F",
-                ][..],
-            ] {
+            // `/inheritance:r` turns the inherited entries (the user running the tests among them)
+            // into explicit ones, so those are removed by name afterwards.
+            let user = std::env::var("USERNAME").unwrap_or_default();
+            let mut steps: Vec<Vec<String>> = vec![
+                vec!["/setowner".into(), "*S-1-5-32-544".into()],
+                vec!["/inheritance:r".into()],
+                vec![
+                    "/grant:r".into(),
+                    "*S-1-5-18:(OI)(CI)F".into(),
+                    "*S-1-5-32-544:(OI)(CI)F".into(),
+                ],
+            ];
+            if !user.is_empty() {
+                steps.push(vec!["/remove:g".into(), user]);
+            }
+            for args in steps {
                 let out = std::process::Command::new("icacls")
                     .arg(dir)
-                    .args(args)
+                    .args(&args)
                     .output()
                     .unwrap();
                 assert!(out.status.success(), "icacls {args:?}: {out:?}");
             }
-            if let Ok(shown) = std::process::Command::new("icacls").arg(dir).output() {
-                eprintln!("{}", String::from_utf8_lossy(&shown.stdout));
-            }
+            let shown = std::process::Command::new("icacls")
+                .arg(dir)
+                .output()
+                .unwrap();
+            let shown = String::from_utf8_lossy(&shown.stdout).to_string();
+            assert!(
+                !shown.contains("Users") && !shown.contains("runneradmin"),
+                "test directory ACL: {shown}"
+            );
         }
 
         pub(crate) fn path(&self) -> &Path {

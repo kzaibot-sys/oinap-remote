@@ -238,23 +238,31 @@ jobs:
         with:
           version: ${{ env.LLVM_VERSION }}
 
+      # subosito/flutter-action needs `unzip`, which the Windows images no longer have in Git Bash
+      # (it fails silently and leaves no Flutter), so the SDK is unpacked here.
       - name: Install flutter
         id: flutter
-        uses: subosito/flutter-action@2783a3f08e1baf891508463f8c6653c258246225 # v2.12.0
-        with:
-          channel: stable
-          flutter-version: ${{ env.FLUTTER_VERSION }}
-          architecture: x64
-          cache: true
+        shell: pwsh
+        run: |
+          $zip = "$env:RUNNER_TEMP\flutter.zip"
+          Invoke-WebRequest -Uri "https://storage.googleapis.com/flutter_infra_release/releases/stable/windows/flutter_windows_$env:FLUTTER_VERSION-stable.zip" -OutFile $zip
+          $dest = "$env:RUNNER_TEMP\flutter-sdk"
+          7z x $zip "-o$dest" -y | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw '7z failed' }
+          $root = "$dest\flutter"
+          "$root\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+          "FLUTTER_ROOT=$root" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          git config --global --add safe.directory '*'
 
       - name: Replace the engine with the rustdesk custom flutter engine
         shell: pwsh
         run: |
+          flutter --version
           flutter precache --windows
           Invoke-WebRequest -Uri https://github.com/rustdesk/engine/releases/download/main/windows-x64-release.zip -OutFile windows-x64-release.zip
           if ((Get-FileHash windows-x64-release.zip -Algorithm SHA256).Hash -ne 'ec8cabf36ee4ff24c8d98de25b00e70781eb03876265aee84d0fe554a110036e') { throw 'windows-x64-release.zip: SHA-256 mismatch' }
           Expand-Archive -Path windows-x64-release.zip -DestinationPath windows-x64-release
-          $root = "${{ steps.flutter.outputs['CACHE-PATH'] }}"
+          $root = $env:FLUTTER_ROOT
           Move-Item -Force windows-x64-release/* "$root/bin/cache/artifacts/engine/windows-x64-release/"
 
       - name: Patch flutter (dropdown filter, Flutter 3.24.5)
