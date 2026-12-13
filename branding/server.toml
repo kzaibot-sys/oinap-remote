@@ -1,0 +1,9 @@
+# Oinap Remote: ID/relay server baked into every build (read by libs/oinap/build.rs).
+# Host oinap-remote.threndy.io (paybot-prod). hbbs -p 21126, hbbr -p 21127.
+id_server = "oinap-remote.threndy.io:21126"
+relay_server = "oinap-remote.threndy.io:21127"
+# Public key of the hbbs server (contents of id_ed25519.pub).
+# PENDING-TASK1: the server is deployed in plan 02b Task 1; replace this value with
+# the real key from that deploy before the first release build (CI release job refuses PENDING-*).
+key = "PENDING-TASK1"
+api_base = "https://oinap-api.threndy.io"

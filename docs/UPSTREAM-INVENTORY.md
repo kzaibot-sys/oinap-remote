@@ -1,0 +1,239 @@
+# Опись upstream для патчей Oinap
+
+Тег: **rustdesk 1.5.5**, commit `c8fcee54fa301850cbe22190e0c2dc38ba4f67bf` (последний стабильный релиз на 2026-12-13,
+`gh api repos/rustdesk/rustdesk/releases/latest`). Подмодуль `libs/hbb_common` на `4aa4ed26519b15ede45ca3fa5b955c687b4cd3ae`.
+
+Всё ниже прочитано в дереве `work/` после `scripts/apply.sh`. Номера строк относятся к этому тегу и при переносе на
+новый тег пересматриваются (`scripts/rebase.sh` напоминает об этом). «Решение» указывает задачу плана 02b, чей патч
+трогает это место.
+
+## 0. Устройство дерева, важное для серии
+
+| Что | Где | Следствие |
+|---|---|---|
+| `hbb_common` — git-подмодуль | `.gitmodules`, `libs/hbb_common` | `scripts/apply.sh` «вклеивает» подмодули в дерево отдельным коммитом `oinap: vendor upstream submodules` (до коммита overlay). Поэтому патчи серии могут менять файлы `libs/hbb_common/**`, а архив исходников содержит их. Закреплённый commit подмодуля записан в сообщении этого коммита. |
+| Workspace | `Cargo.toml:219-221`, `members = ["libs/scrap", "libs/hbb_common", "libs/base", …]` | `libs/oinap` (overlay) пока **не** член workspace: собирать его внутри `work/` нельзя, пока патч Task 3 не добавит его в `members` и в `[dependencies]` с фичами `oinap`, `oinap-station`, `oinap-admin`. В CI крейт тестируется из `overlay/libs/oinap`. |
+| Ключи опций | `libs/base/src/config/keys.rs` (основной модуль `keys`), часть — `libs/hbb_common/src/config.rs:2999+` (`pub mod keys`, «only the keys hbb_common itself references») | Имена опций берём оттуда (раздел 10). |
+| Версия | `Cargo.toml:3` `version = "1.5.5"`; `flutter-build.yml` `env.VERSION` | Task 3/9: `1.5.5-oinap.<n>`. |
+| Тулчейны CI | `.github/workflows/flutter-build.yml`, блок `env:` | `scripts/upstream-env.py` печатает: `RUST_VERSION=1.75`, `FLUTTER_VERSION=3.24.5`, `LLVM_VERSION=15.0.6`, `VCPKG_COMMIT_ID=9e593bb18ea69cc5095e012465dcd675a822ed0d`, `NDK_VERSION=r28c` и др. Значения с `${{ }}` (секреты upstream) пропускаются. |
+
+## 1. `APP_NAME`, `ORG`, `RENDEZVOUS_SERVERS`, `RS_PUB_KEY`
+
+| Точка | Файл:строка | Функция / объект | Заметки |
+|---|---|---|---|
+| `APP_NAME` | `libs/hbb_common/src/config.rs:71` | `lazy_static! pub static ref APP_NAME: RwLock<String> = "RustDesk"` | Изменяемый в рантайме. Пишут: `src/common.rs:2639` (`read_custom_client`, ключ `app-name`), `src/server.rs:1032`, `src/ipc/unix_credentials.rs:104`. Читают имена IPC-каналов (`ipc_parent_dir_for_uid`, `config.rs:139`), каталоги конфигов (`config.rs:901`, `956`, `1011`…), имя ключа реестра и схемы URI. |
+| `ORG` | `libs/hbb_common/src/config.rs:57` | `pub static ref ORG` = `"com.carriez"` | Только `#[cfg(target_os = "macos")]`. Для Windows не нужен. |
+| `RENDEZVOUS_SERVERS` | `libs/hbb_common/src/config.rs:116` | `pub const RENDEZVOUS_SERVERS: &[&str] = &["rs-ny.rustdesk.com"]` | Последний запасной вариант в `Config::get_rendezvous_servers()` (`config.rs:1094`). Порядок выбора в `Config::get_rendezvous_server()` (`config.rs:1071`): `EXE_RENDEZVOUS_SERVER` → опция `custom-rendezvous-server` → `PROD_RENDEZVOUS_SERVER` (`config.rs:69`, пустой) → `CONFIG2.rendezvous_server` → список. Без порта добавляется `RENDEZVOUS_PORT = 21116` (`config.rs:119`). |
+| `RS_PUB_KEY` | `libs/hbb_common/src/config.rs:117` | `pub const RS_PUB_KEY` = ключ rustdesk.com | Используется в `get_key()` (`src/common.rs:2167`), если опция `key` пуста. |
+| `option_env!` | — | **нет** | Ни одна из констант не читается из окружения сборки. Единственный `option_env!` — `TEST_TCP` в `src/rendezvous_mediator.rs:698` (только debug). |
+| Встроенный «custom client» | `src/common.rs:2518` `load_custom_client`, `:2616` `read_custom_client` | читает `custom.txt` (подписанный ключом `5Qbwsde3…` RustDesk Ltd) | Для нас неприменим (подпись чужим ключом). |
+| Подмена сервера по имени exe | `src/platform/windows.rs:2213` `get_license_from_exe_name` | разбирает имя exe (`…host=…,key=…,api=…,relay=…`) | Вызывается в `get_key()` (`common.rs:2167`), `get_api_server_()` (`common.rs:1296`); то же разбирает `--config <строка>` (`core_main.rs:500-520`, `custom_server::get_custom_server_from_string`) и пишет `key`/`custom-rendezvous-server`/`api-server`/`relay-server`. Переименованием exe можно увести станцию на чужой сервер. |
+| API сервер | `src/common.rs:1296` `get_api_server_` | запасной `"https://admin.rustdesk.com"` (`common.rs:1320`) | |
+| Relay | `src/rendezvous_mediator.rs:1375` `get_relay_server` | опция `relay-server` → значение от hbbs → `increase_port(host, 1)` | С `id_server=…:21126` запасной relay = `…:21127`, совпадает с нашим hbbr. |
+
+**Решение (Task 3):** патч заменяет `PROD_RENDEZVOUS_SERVER`/`RENDEZVOUS_SERVERS`/`RS_PUB_KEY` значениями
+`oinap::server::{ID_SERVER, KEY}`, задаёт опцию `relay-server` = `RELAY_SERVER`, `get_api_server_` → `API_BASE`,
+`APP_NAME` = имя флейвора при старте (`core_main`/`flutter_ffi::initialize`). `get_license_from_exe_name` в сборках
+`oinap` возвращает ошибку. Опция `custom-rendezvous-server` и `key` из UI/IPC игнорируются (жёсткие настройки
+через `HARD_SETTINGS`/`OVERWRITE_SETTINGS`, см. раздел 10). Проверка «нет `*.rustdesk.com`» — CI Task 3; места с
+литералом `rustdesk.com` в Rust: `common.rs:1186/1320/1333`, `client.rs:133/4504`, `hbb_common/src/lib.rs:511`,
+`hbb_common/src/config.rs:99-100`; в Dart: `flutter/lib/common.dart`, `desktop/pages/{desktop_home_page,connection_page,desktop_setting_page,install_page}.dart`, `mobile/pages/{settings_page,connection_page}.dart`.
+
+## 2. Схема URI
+
+| Точка | Файл:строка | Функция | Заметки |
+|---|---|---|---|
+| Префикс | `src/common.rs:1245` | `get_uri_prefix()` = `format!("{}://", get_app_name().to_lowercase())` | Схема выводится из `APP_NAME`. При `APP_NAME = "Oinap Remote"` получится `"oinap remote://"` (с пробелом) — недопустимо. |
+| Мост в Dart | `src/flutter_ffi.rs:1156` | `main_uri_prefix_sync()` | |
+| Пустая ссылка | `src/common.rs:2690` | `is_empty_uni_link` | |
+| Регистрация на Windows (установщик exe) | `src/platform/windows.rs:1595` | `get_after_install()`: `ext = app_name.to_lowercase()`, `reg add HKEY_CLASSES_ROOT\{ext} … "URL Protocol"`, `shell\open\command = "<exe>" "%1"` | Вызов из `install_me()` (`windows.rs:1667`) и `run_after_install()`. Пишет в **HKCR** (машинно), нужен админ. Удаление — `get_uninstall`/`get_before_uninstall` (`windows.rs:1879`, `ext` на `:1883`). |
+| Регистрация в MSI | `res/msi/Package/Components/Regs.wxs:72-85` | компоненты `Product.Registry.URLProtocol`, `Product.Registry.Command`, `Root="HKCR"`, ключ `$(var.ProductLower)` | `res/msi/Package/Package.wxs:7` `Scope="perMachine"`. |
+| Linux | `src/core_main.rs:198` | ссылка → `try_send_by_dbus` | Не наш случай. |
+
+**Решение (Task 6/7, «админ»):** патч делает `get_uri_prefix()` константой `"oinap-remote://"` в сборках `oinap`
+(не зависящей от `APP_NAME`); MSI «админ» — `Scope="perUser"`, `Root="HKCU"` `Software\Classes\oinap-remote`.
+В станции схема не регистрируется (`get_after_install` пропускает блок `URL Protocol` при `oinap-station`).
+
+## 3. Разбор URI в Flutter
+
+| Точка | Файл:строка | Функция |
+|---|---|---|
+| Вход | `flutter/lib/common.dart:2256` | `handleUriLink({cmdArgs, uri, uriString})` |
+| Разбор | `flutter/lib/common.dart:2404` | `urlLinkToCmdArgs(Uri uri)` |
+| Флаг админ-терминала | `flutter/lib/common.dart:2251` | `setEnvTerminalAdmin()` → env `IS_TERMINAL_ADMIN=Y` |
+| Rust-сторона аргументов | `src/core_main.rs:775` | `core_main_invoke_new_connection` (`--connect … --password … --relay`) |
+
+Формат upstream: `authority` = команда (`connect`, `file-transfer`, `terminal`, `terminal-admin`, …), путь = ID
+(`rustdesk://connect/<id>?password=…`), либо `rustdesk://<id>`. Параметры запроса: `password`, `key`, `relay`,
+`request-approval`, `switch_uuid`. Неизвестные параметры игнорируются. `config`/`password` в authority работают
+только на мобильных при встроенной опции.
+
+**Решение (Task 6):** наш формат `oinap-remote://connect?id=…&pw=…[&kind=…][&label=…][&rid=…][&staff=…]` в upstream
+не разбирается (ID в query, `pw` вместо `password`). Патч добавляет ветку в начало `urlLinkToCmdArgs`, когда
+`uri.scheme == 'oinap-remote'`: `kind` → `--connect|--file-transfer|--terminal-admin`, `pw` → `--password`,
+`rid`/`staff` → `my_name` (раздел «Атрибуция»). Ветки `config`/`password` в сборках `oinap` отключаются.
+
+## 4. Проверка пароля и права (`src/server/connection.rs`)
+
+| Точка | Строка | Функция | Заметки |
+|---|---|---|---|
+| Соль и вызов | `:599` | `Connection::_start`: `salt = Config::get_effective_permanent_password_salt()`, `Hash { salt, challenge }` отправляется клиенту | Одна соль на станцию. |
+| Сверка | `:2665` | `verify_h1(h1)`: `SHA256(h1 ‖ challenge) == lr.password` (constant-time) | Клиент присылает `SHA256(SHA256(password ‖ salt) ‖ challenge)`. |
+| Открытый пароль | `:2676` | `validate_password_plain` | для временного пароля |
+| Хранимый пароль | `:2688` | `validate_password_storage` → `decode_permanent_password_h1_from_storage` (`libs/hbb_common/src/config/permanent_password.rs:177`) | **Хранится h1** = `SHA256(password ‖ salt)`, зашифрованный (`PERMANENT_PASSWORD_ENC_VERSION`), в `Config.password` (`RustDesk.toml`) — `Config::get_local_permanent_password_storage_and_salt()` (`config.rs:1512`). Запись — `Config::set_permanent_password` (`config.rs:1465`, отказ при `disable-change-permanent-password`). |
+| Решение по паролю | `:2765` | `validate_password(allow_permanent_password)` | Временный пароль, затем постоянный (локальный или предустановленный `HARD_SETTINGS`). Ставит `ConnAuditPrimaryAuth`. |
+| Права | `:2857` | `permission(option, &control_permissions)` | Сначала `control_permissions` (приходят от сервера Pro в `ConnectionMeta`, `:588`; у OSS hbbs их нет → `None`), затем `is_permission_enabled_locally` (`:2840`): опция `access-mode` (`full`/`view`) перекрывает всё, иначе опция `enable-*`. |
+| Применение прав при входе | `:640-660` | заполнение `keyboard/clipboard/audio/file/restart/recording/block_input/privacy_mode` | Права вычисляются на соединение. |
+| Проверки по типу соединения | `:3070-3120` (`on_message`, `:3033`) | камера (`enable-camera`), терминал (`enable-terminal`), туннель (`enable-tunnel`) | |
+| Отметка «вошёл» | `:1947` | `send_logon_response_and_keep_alive` | Точка для события `connected` (Task 5). |
+| CM | `:2501` | `try_start_cm` | |
+| `my_name` клиента | `:1568`, `:1703`, `:1757` | `self.lr.my_name` | Для `rid` атрибуции (Task 5). |
+
+**Решение (Task 4):** второй постоянный пароль (`remote_view`) хранится так же (h1 с той же солью) в отдельном поле;
+`validate_password` в сборке `oinap-station` проверяет `control`, затем `view` и записывает режим соединения;
+`permission()` для режима `view` возвращает `false` для всего, кроме экрана; для `control` — таблица Global
+Constraints (блокировка ввода, приватность, туннель, камера, запись, удалённая смена настроек — всегда `false`).
+`access-mode` и `control_permissions` от сервера в станции не учитываются.
+
+## 5. Сервер IPC службы: запись настроек
+
+| Точка | Файл:строка | Функция |
+|---|---|---|
+| Приём соединений | `src/ipc.rs:637` | `start_with_listener(postfix, incoming)` |
+| Авторизация Windows (основной канал `""`) | `src/ipc/auth.rs:655` | `authorize_windows_main_ipc_connection`: `server_authorization_status()` (SYSTEM/повышенный/та же сессия) + `ensure_peer_executable_matches_current_by_pid_opt` (тот же exe) |
+| Обработчик | `src/ipc.rs:876` | `handle(data, stream)` |
+| Одиночная настройка | `src/ipc.rs:985` | `Data::Config((name, Some(value)))`: `id` (`:1042`, пустой игнорируется), `temporary-password`, `permanent-password` (`:1052`, через `trusted_devices::config::update_auth`, отказ при `disable-change-permanent-password`), прочие |
+| Набор опций | `src/ipc.rs:1104` | `Data::Options(Some(map))` → `trusted_devices::config::update_options` |
+| Синхронизация | `src/ipc.rs:1145` | `Data::SyncConfig` |
+| Клиент | `src/ipc.rs:1931` | `set_permanent_password(v)` → `send_config("permanent-password", v)` |
+
+**Решение (Task 4):** `--oinap-apply` (агент под SYSTEM) отправляет новый `Data::OinapApply{id, view, control}`
+(или `Config(("oinap-apply", json))`) в основной канал; обработчик в `handle` применяет ID и оба пароля в обход
+`disable-change-id`/`disable-change-permanent-password` (эти запреты остаются для UI и CLI). Коды выхода по
+Global Constraints.
+
+## 6. Точки входа CLI (`src/core_main.rs`, `core_main()` на `:45`)
+
+| Аргумент | Строка | Что делает |
+|---|---|---|
+| `--terminal-admin` | `:87` (детект нового соединения), `:782` (`core_main_invoke_new_connection`) | Клиентская команда: открыть терминал к ID с запросом прав администратора (`IS_TERMINAL_ADMIN`). |
+| `--file-transfer` | `:83`, `:781` | Клиентская команда: передача файлов к ID. |
+| `--set-id` | `:478` | Требует установку и root/админа; отказ при `disable-settings` (`is_cli_setting_change_disabled`, `:898`) и `disable-change-id`; затем `ui_interface::change_id_shared` → проверка на hbbs → IPC `Config(("id", …))`. |
+| `--silent-install` | `:295` | `platform::get_silent_install_options` + `install_me(options, "", true, debug)`; отказ при `is_disable_installation()`. |
+| `--update` | `:254` (Windows), `:368` (macOS) | `prepare_custom_client_update` → `platform::update_me` (`windows.rs:3548`). |
+| `--uninstall` | `:249` | `platform::uninstall_me(true)` |
+| `--password` | `:436` | постоянный пароль через IPC (админ, установлено) |
+| `--terminal-helper` | `:705` | Служебный: helper ConPTY под пользователем (раздел 11). |
+| `--server`, `--service`, `--tray`, `--cm` | `:396`, `:392`, `:379`, `:716` | Процессы установленной программы. |
+
+**Решение (Task 4/8):** `--oinap-apply`, `--oinap-status`, `--oinap-close-all` добавляются в ту же цепочку `if`
+до ветки `--password`. `--update` в сборках `oinap` отключается (обновляет агент / самообновление «админ»).
+
+## 7. Проверка обновлений upstream
+
+| Точка | Файл:строка |
+|---|---|
+| Запуск проверки | `src/common.rs:1069` `check_software_update()` (пропуск, если `is_custom_client()`; опция `enable-check-update`) |
+| Запрос | `src/common.rs:1188` `do_check_software_update()` → `hbb_common::version_check_request` (`libs/hbb_common/src/lib.rs:510`, URL `https://api.rustdesk.com/version/latest`) |
+| Автообновление | `src/updater.rs:101` `start_auto_update()`, `:149` `start_auto_update_check`, `:155` `start_auto_update_check_`; `:106` `manually_check_update` |
+| UI | `src/ui_interface.rs:806` `get_new_version`, `src/ui.rs:525` |
+
+**Решение (Task 3/8):** в сборках `oinap` `check_software_update`, `start_auto_update` и `manually_check_update`
+ничего не делают; опции `enable-check-update`/`allow-auto-update` жёстко `N`. Своё обновление — Task 8.
+
+## 8. Подстановка имени приложения в переводах
+
+`src/lang.rs:205` `translate_locale(name, locale)`: если `!crate::is_rustdesk()` (`common.rs:1240`, сравнение
+`APP_NAME == "RustDesk"`), подстрока `RustDesk` заменяется на `get_app_name()`, кроме ключей
+`upgrade_rustdesk_server_pro*` и `powered_by_me`. Комментарий в коде предполагает, что имя приложения состоит из
+букв, цифр и дефиса. Казахский язык в upstream — код **`kz`** (`src/lang/kz.rs`), не `kk`; русский — `ru`.
+
+**Решение (Task 3/7):** строки Oinap берутся из `libs/oinap/lang/{ru,kk,en}.json`, отображение `kz → kk` делается
+в крейте; `powered_by_me` («Powered by RustDesk») остаётся только в окне «О программе».
+
+## 9. Регулярное выражение ID для `--set-id`
+
+`libs/hbb_common/src/lib.rs:257` `is_valid_custom_id`: `^[a-zA-Z][\w-]{5,15}$`, проверяется в
+`src/ui_interface.rs:1558` `change_id_shared_`, затем hbbs (`check_id`). Наши ID `o` + 9 символов base32
+(`oq37kpgczt`, 10 символов) и запасные `<id>-<n>` (12 символов) подходят. Изменений не нужно.
+
+## 10. Имена опций
+
+Группа определяет, где опция хранится и как её можно закрепить: `KEYS_SETTINGS` (`libs/base/src/config/keys.rs:300`,
+`RustDesk2.toml` службы), `KEYS_LOCAL_SETTINGS` (`:246`), `KEYS_BUILDIN_SETTINGS` (`:368`, только встроенные),
+остальное из custom client попадает в `HARD_SETTINGS`. Закреплённые значения задаются через `OVERWRITE_SETTINGS`
+(`is_option_can_save` в `hbb_common/src/config.rs:~2905` запрещает их менять).
+
+| Опция | Константа | Файл:строка | Группа / механизм |
+|---|---|---|---|
+| `approve-mode` | `OPTION_APPROVE_MODE` | `libs/base/src/config/keys.rs:76` | SETTINGS; читается `password_security::approve_mode()` (`hbb_common/src/password_security.rs:77`) |
+| `verification-method` | `OPTION_VERIFICATION_METHOD` | `keys.rs:77` | SETTINGS; `temporary_enabled()`/`permanent_enabled()` (`password_security.rs:64/68`) |
+| `allow-hide-cm` | литерал | `hbb_common/src/password_security.rs:91` (`hide_cm()`), `src/hbbs_http/sync.rs:646` | обычная опция `Config`; действует только при `approve-mode=password` и `use-permanent-password` |
+| `hide-tray` | `OPTION_HIDE_TRAY` | `keys.rs:162` | BUILDIN |
+| `enable-check-update` | `OPTION_ENABLE_CHECK_UPDATE` | `keys.rs:35` | LOCAL |
+| `allow-auto-update` | `OPTION_ALLOW_AUTO_UPDATE` | `keys.rs:36` | SETTINGS |
+| `enable-terminal` | `OPTION_ENABLE_TERMINAL` | `keys.rs:45` | SETTINGS |
+| `enable-camera` | `OPTION_ENABLE_CAMERA` | `keys.rs:44` | SETTINGS |
+| `enable-tunnel` | `OPTION_ENABLE_TUNNEL` | `keys.rs:48` | SETTINGS |
+| `enable-block-input` | `OPTION_ENABLE_BLOCK_INPUT` | `keys.rs:51` | SETTINGS |
+| `enable-privacy-mode` | `OPTION_ENABLE_PRIVACY_MODE` | `keys.rs:52` | SETTINGS |
+| `enable-record-session` | `OPTION_ENABLE_RECORD_SESSION` | `keys.rs:50` | SETTINGS |
+| `enable-remote-printer` | `OPTION_ENABLE_REMOTE_PRINTER` | `keys.rs:15` | SETTINGS |
+| `allow-remote-config-modification` | `OPTION_ALLOW_REMOTE_CONFIG_MODIFICATION` | `keys.rs:58` | SETTINGS |
+| `enable-lan-discovery` | `OPTION_ENABLE_LAN_DISCOVERY` | `keys.rs:59` | SETTINGS |
+| `direct-server` | `OPTION_DIRECT_SERVER` | `libs/hbb_common/src/config.rs:3019` | SETTINGS |
+| `disable-settings` | литерал | `hbb_common/src/config.rs:2953` `is_disable_settings()` | HARD (`is_some_hard_opton`, значение `Y`) |
+| `disable-change-permanent-password` | `OPTION_DISABLE_CHANGE_PERMANENT_PASSWORD` | `hbb_common/src/config.rs:3029` | BUILDIN |
+| `disable-change-id` | `OPTION_DISABLE_CHANGE_ID` | `hbb_common/src/config.rs:3030` | BUILDIN |
+| `conn-type` | литерал | `hbb_common/src/config.rs:2920` `is_incoming_only()`, `:2929` `is_outgoing_only()` | HARD (`incoming`/`outgoing`) |
+| (доп.) `access-mode` | `OPTION_ACCESS_MODE` | `keys.rs:40` | SETTINGS; перекрывает `enable-*` (раздел 4) |
+| (доп.) `enable-keyboard`, `enable-clipboard`, `enable-file-transfer`, `enable-audio`, `enable-remote-restart` | `OPTION_ENABLE_*` | `keys.rs:41/42/43/47/49` | SETTINGS |
+
+**Решение (Task 3):** значения флейворов задаются в крейте `oinap` и вливаются при старте в `OVERWRITE_SETTINGS`
+(для SETTINGS/LOCAL), `BUILTIN_SETTINGS` (для BUILDIN) и `HARD_SETTINGS` (`conn-type`, `disable-settings`) тем же
+путём, что `read_custom_client_advanced_settings` (`common.rs:2540`), но без подписанного `custom.txt`.
+
+## 11. Терминал на Windows (ConPTY)
+
+**Есть.** Требование владельца не под угрозой.
+
+| Точка | Файл:строка | Функция |
+|---|---|---|
+| Модули | `src/server.rs:38-41` | `terminal_helper` (`cfg(windows)`), `terminal_service` (все, кроме Android/iOS) |
+| PTY | `Cargo.toml:108` | `portable-pty` (форк `rustdesk-org/wezterm`, ветка `rustdesk/pty_based_0.8.1`); на Windows `native_pty_system()` = ConPTY |
+| Открытие | `src/server/terminal_service.rs:1049` | `handle_open`: при `user_token` → `handle_open_with_helper` (`:1377`), иначе ConPTY прямо в процессе |
+| Helper | `src/server/terminal_helper.rs:703` `launch_terminal_helper_with_token`, `:819` `run_terminal_helper` (CLI `--terminal-helper`, `core_main.rs:705`) | Процесс под пользователем создаёт ConPTY и оболочку (обход несовместимости ConPTY + `CreateProcessAsUserW`), канал с DACL «SYSTEM + пользователь». |
+| Под кем запускается | `src/server/connection.rs:4309` `fill_terminal_user_token` (Windows) | |
+
+Под кем работает оболочка в режиме службы (установлено, `--server` под SYSTEM):
+- обычный терминал (имя ОС пустое): `handle_installed_user` (`connection.rs:4363`) берёт токен пользователя активной
+  консольной сессии → оболочка под **вошедшим пользователем** через helper. До входа пользователя
+  (`is_prelogin()`) — отказ «No active console user logged on».
+- `--terminal-admin` (клиент отправляет `lr.os_login.username/password`): `handle_administrator_check`
+  (`connection.rs:4329`) делает `LogonUser` и требует, чтобы учётка была в группе администраторов; при успехе
+  `TerminalUserToken::SelfUser` → оболочка под токеном службы, то есть **SYSTEM**. Неверные данные ограничены
+  `check_failure_with_scope(FailureScope::TerminalOsLogin)` и `try_acquire_os_credential_login_gate`.
+
+**Решение (Task 4/5):** в станции «терминал администратора» доступен по паролю `control` без учётки ОС: патч в
+`fill_terminal_user_token` для `oinap-station` при режиме `control` и флаге админ-терминала ставит `SelfUser`
+(SYSTEM) и не требует `os_login`; для `view` терминал запрещён. В клубах игрок часто вошёл под ограниченной
+учёткой или стоит экран блокировки, поэтому вариант «под пользователем» не используется. `kind = terminal` в
+событиях.
+
+## 12. Прочее, что пригодится патчам
+
+| Что | Где |
+|---|---|
+| `is_public()` (адрес относится к rustdesk.com) | `src/common.rs:1324` |
+| Входящие только / исходящие только | `hbb_common/src/config.rs:2920/2929` (`conn-type`) |
+| `hide_cm()` (без окна CM) | `hbb_common/src/password_security.rs:88` |
+| Установка Windows | `src/platform/windows.rs:1667` `install_me`, путь по умолчанию `:1437` `get_default_install_path`, MSI `res/msi/` |
+| Удаление | `src/platform/windows.rs:1953` `uninstall_me` |
+
+## 13. Что ещё не заполнено
+
+| Что | Где | Когда |
+|---|---|---|
+| Ключ сервера hbbs | `branding/server.toml`: `key = "PENDING-TASK1"` | Task 1 (деплой hbbs/hbbr на paybot-prod) ещё не выполнен. Тест крейта проверяет только непустой `KEY`. Выпуск релиза с `PENDING-*` запрещает CI релиза (Task 9). |
+| Публичный ключ подписи `oinap-2026-1` | `branding/trusted-keys.json`: `"PENDING-PLAN07-TASK16"` | Ключ создаётся на сервере в плане 07 Task 16 (`oinap-secrets pubkey prod`). Ключ `test` уже настоящий. |
+| Имя приложения | `APP_NAME` | Решить в Task 3: `get_uri_prefix()` и `get_after_install()` выводят из него схему и ключи реестра, а комментарий `lang.rs` предполагает имя без пробелов. Предложение: `APP_NAME = "OinapRemote"` (каналы IPC, каталоги), отображаемое имя «Oinap Remote» отдельно, схема — константа. |

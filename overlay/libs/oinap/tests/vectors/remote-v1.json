@@ -1,0 +1,11 @@
+{
+  "v": 1,
+  "id": [
+    { "machineId": "uuid:4c4c4544-0042-3510-8051-b4c04f4e4b32", "remoteId": "oq37kpgczt" },
+    { "machineId": "mac:3f1a9c0e7b2d4a61", "remoteId": "oxsmj66ebd" }
+  ],
+  "events": [],
+  "apply": [],
+  "uri": [],
+  "manifest": []
+}

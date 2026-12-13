@@ -1,0 +1,19 @@
+[package]
+name = "oinap"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-only"
+description = "Oinap Remote additions to RustDesk: flavor, branding, server constants."
+publish = false
+build = "build.rs"
+
+[features]
+default = []
+# Station flavor: incoming connections only (Windows service). Without it the crate is the admin flavor.
+station = []
+admin = []
+
+[dependencies]
+
+[dev-dependencies]
+serde_json = "1"

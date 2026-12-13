@@ -1,0 +1,5 @@
+/work/
+/target/
+/overlay/libs/oinap/target/
+/overlay/libs/oinap/Cargo.lock
+__pycache__/
