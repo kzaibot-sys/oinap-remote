@@ -317,8 +317,10 @@ flutter: на станции `platform/windows.rs:4111` (`handle_service_control
   `registered` = онлайн-состояние связи с hbbs `> 0` и ключ подтверждён; подключения — открытые записи журнала,
   которые ещё есть в `AUTHED_CONNS`. `viewPasswordSet` (добавлено): `false` значит, что пароль просмотра пропал
   (например, после смены соли), агент повторяет `--oinap-apply`. При каждом вызове место журнала проверяется заново,
-  только чтением (`oinap::journal_guard::assess`, ниже): отказ — поле `"tamper":"journal_…"` и выход 6; ошибка
-  чтения — поле `"journalError":"…"` (выход 0). Оба поля появляются только когда есть.
+  только чтением (`oinap::journal_guard::assess`, ниже); кроме того, первый отказ, на который наткнулась запись с
+  момента запуска сервера, хранится до перезапуска. Любой из них — поля `"tamper":"journal_…"` и
+  `"tamperSource":"recorded"|"live"` (записанный отказ важнее) и выход 6; ошибка чтения при текущей проверке —
+  поле `"journalError":"…"` (выход 0). Поля появляются только когда есть.
 - `--oinap-close-all`: каждому авторизованному подключению `OinapIpc::CloseAll` (`connection.rs:1249`), оно
   закрывается как по кнопке в CM; stdout `{"v":1,"closed":<n>}`.
 
@@ -349,7 +351,9 @@ drop соединения) пишет `disconnected` (`:2898`), ошибка т�
 - `events.jsonl` открывается (`OPEN_ALWAYS`) с `FILE_FLAG_OPEN_REPARSE_POINT` и `DELETE`; по дескриптору: не
   каталог, не точка повторной обработки, `nNumberOfLinks == 1`. Пишется и при ротации переименовывается
   (`SetFileInformationByHandle(FileRenameInfo)`) только этот проверенный дескриптор.
-- Отказ — вход отклонён (`oinap.err.auditUnavailable`). `--oinap-status` проверяет место заново при каждом вызове
+- Отказ — вход отклонён (`oinap.err.auditUnavailable`), первый отказ процесса запоминается до перезапуска
+  (`oinap::events::recorded_tamper`; иначе гость убрал бы junction до опроса агентом). `--oinap-status` выводит его
+  с `"tamperSource":"recorded"`, а также проверяет место заново при каждом вызове
   (без записи и создания: каталоги по цепочке, затем файл, если есть; отсутствующий каталог или файл — чисто) и
   выводит отказ как `"tamper":"journal_owner|journal_foreign_write|journal_reparse_point|journal_hard_link|journal_not_a_directory|journal_not_a_file|journal_placement"`
   с кодом выхода 6; агент шлёт событие `tamper`.

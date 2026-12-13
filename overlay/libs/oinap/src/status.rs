@@ -6,16 +6,17 @@
 //! is `false` (the station lost the view password, e.g. after a salt change) the agent runs
 //! `--oinap-apply` again. Also additions, present only when they apply, from a fresh write-free
 //! check of the journal location on every call ([`crate::journal_guard::assess`]):
-//! `"tamper":"journal_…"` (the location would be refused; the CLI exits 6 and the agent sends a
-//! `tamper` event) and `"journalError":"…"` (the location could not be read; exit 0, the agent
-//! reports it).
+//! `"tamper":"journal_…","tamperSource":"recorded"|"live"` (an append was refused since the server
+//! started, kept until it restarts, or this call's check refuses the location; the CLI exits 6 and
+//! the agent sends a `tamper` event) and `"journalError":"…"` (this call's check could not read the
+//! location; exit 0, the agent reports it).
 //!
 //! The station's server process builds the report (patch `oinap-station-cli-and-events`,
 //! `src/oinap_cli.rs`): `registered` from its link to hbbs ([`registered`]), connections from the
 //! journal's open sessions that are still authorised ([`connections`]).
 
 use crate::events::{format_at, json_string, Kind, Mode, RemoteEvent};
-use crate::journal_guard::Health;
+use crate::journal_guard::{Health, Refusal};
 
 /// One authorised connection.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,18 +37,43 @@ pub struct StatusReport {
     pub registered: bool,
     pub connections: Vec<StatusConnection>,
     pub view_password_set: bool,
-    /// [`crate::journal_guard::Refusal::as_str`] of the journal's last refusal, if any.
-    pub journal_tamper: Option<&'static str>,
-    /// Why the journal location could not be read, if it could not.
-    pub journal_error: Option<String>,
+    /// The journal location's fields ([`journal_fields`]).
+    pub journal: JournalFields,
 }
 
-/// `(journal_tamper, journal_error)` for a fresh [`Health`] of the journal location.
-pub fn journal_fields(health: &Health) -> (Option<&'static str>, Option<String>) {
-    match health {
-        Health::Clean => (None, None),
-        Health::Tamper(refusal) => (Some(refusal.as_str()), None),
-        Health::Error(text) => (None, Some(text.clone())),
+/// What `--oinap-status` says about the journal location.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct JournalFields {
+    /// `"tamper"`: [`Refusal::as_str`].
+    pub tamper: Option<&'static str>,
+    /// `"tamperSource"`: `"recorded"` (an append was refused since the server started) or
+    /// `"live"` (only this call's check refuses the location).
+    pub tamper_source: Option<&'static str>,
+    /// `"journalError"`: this call's check could not read the location.
+    pub error: Option<String>,
+}
+
+/// The journal fields from the refusal recorded since the server started
+/// ([`crate::events::recorded_tamper`]) and this call's write-free check. A recorded refusal is
+/// reported even when the location looks clean now (the junction can be gone before the agent
+/// polls) and wins over a live one; `journalError` is live only.
+pub fn journal_fields(recorded: Option<Refusal>, live: &Health) -> JournalFields {
+    let live_refusal = match live {
+        Health::Tamper(refusal) => Some(*refusal),
+        _ => None,
+    };
+    let (tamper, tamper_source) = match (recorded, live_refusal) {
+        (Some(refusal), _) => (Some(refusal.as_str()), Some("recorded")),
+        (None, Some(refusal)) => (Some(refusal.as_str()), Some("live")),
+        (None, None) => (None, None),
+    };
+    JournalFields {
+        tamper,
+        tamper_source,
+        error: match live {
+            Health::Error(text) => Some(text.clone()),
+            _ => None,
+        },
     }
 }
 
@@ -88,12 +114,18 @@ pub fn to_json(report: &StatusReport) -> String {
             )
         })
         .collect();
-    let tamper = report
-        .journal_tamper
-        .map(|reason| format!(r#","tamper":{}"#, json_string(reason)))
-        .unwrap_or_default();
+    let tamper = match (report.journal.tamper, report.journal.tamper_source) {
+        (Some(reason), Some(source)) => format!(
+            r#","tamper":{},"tamperSource":{}"#,
+            json_string(reason),
+            json_string(source)
+        ),
+        (Some(reason), None) => format!(r#","tamper":{}"#, json_string(reason)),
+        _ => String::new(),
+    };
     let error = report
-        .journal_error
+        .journal
+        .error
         .as_deref()
         .map(|text| format!(r#","journalError":{}"#, json_string(text)))
         .unwrap_or_default();
@@ -136,8 +168,7 @@ mod tests {
                 },
             ],
             view_password_set: true,
-            journal_tamper: None,
-            journal_error: None,
+            journal: JournalFields::default(),
         }
     }
 
@@ -159,8 +190,7 @@ mod tests {
             registered: false,
             connections: vec![],
             view_password_set: false,
-            journal_tamper: None,
-            journal_error: None,
+            journal: JournalFields::default(),
         };
         assert_eq!(
             to_json(&report),
@@ -171,14 +201,55 @@ mod tests {
     #[test]
     fn journal_health_fields() {
         use crate::journal_guard::{Health, Refusal};
-        assert_eq!(journal_fields(&Health::Clean), (None, None));
+        let none = JournalFields {
+            tamper: None,
+            tamper_source: None,
+            error: None,
+        };
+        assert_eq!(journal_fields(None, &Health::Clean), none);
+        // Found only by the live check.
         assert_eq!(
-            journal_fields(&Health::Tamper(Refusal::Owner)),
-            (Some("journal_owner"), None)
+            journal_fields(None, &Health::Tamper(Refusal::Owner)),
+            JournalFields {
+                tamper: Some("journal_owner"),
+                tamper_source: Some("live"),
+                error: None,
+            }
+        );
+        // An append was refused, the junction is gone again: still reported, as recorded.
+        assert_eq!(
+            journal_fields(Some(Refusal::ReparsePoint), &Health::Clean),
+            JournalFields {
+                tamper: Some("journal_reparse_point"),
+                tamper_source: Some("recorded"),
+                error: None,
+            }
+        );
+        // Both: the recorded refusal wins.
+        assert_eq!(
+            journal_fields(Some(Refusal::ReparsePoint), &Health::Tamper(Refusal::Links)),
+            JournalFields {
+                tamper: Some("journal_reparse_point"),
+                tamper_source: Some("recorded"),
+                error: None,
+            }
+        );
+        // journalError is live only, and stands beside a recorded tamper.
+        assert_eq!(
+            journal_fields(None, &Health::Error("Access is denied".into())),
+            JournalFields {
+                tamper: None,
+                tamper_source: None,
+                error: Some("Access is denied".to_owned()),
+            }
         );
         assert_eq!(
-            journal_fields(&Health::Error("Access is denied".into())),
-            (None, Some("Access is denied".to_owned()))
+            journal_fields(Some(Refusal::Links), &Health::Error("gone".into())),
+            JournalFields {
+                tamper: Some("journal_hard_link"),
+                tamper_source: Some("recorded"),
+                error: Some("gone".to_owned()),
+            }
         );
     }
 
@@ -187,14 +258,18 @@ mod tests {
         let mut report = sample();
         assert!(!to_json(&report).contains("tamper"));
         assert!(!to_json(&report).contains("journalError"));
-        report.journal_tamper = Some(crate::journal_guard::Refusal::Links.as_str());
+        report.journal.tamper = Some(crate::journal_guard::Refusal::Links.as_str());
+        report.journal.tamper_source = Some("recorded");
         let json = to_json(&report);
-        assert!(json.ends_with(r#""viewPasswordSet":true,"tamper":"journal_hard_link"}"#));
+        assert!(json.ends_with(
+            r#""viewPasswordSet":true,"tamper":"journal_hard_link","tamperSource":"recorded"}"#
+        ));
         let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed["tamper"], "journal_hard_link");
+        assert_eq!(parsed["tamperSource"], "recorded");
 
         let mut report = sample();
-        report.journal_error = Some("disk \"C:\" gone".into());
+        report.journal.error = Some("disk \"C:\" gone".into());
         let parsed: serde_json::Value = serde_json::from_str(&to_json(&report)).unwrap();
         assert_eq!(parsed["journalError"], "disk \"C:\" gone");
         assert!(parsed.get("tamper").is_none());

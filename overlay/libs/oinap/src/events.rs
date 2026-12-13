@@ -15,9 +15,7 @@
 
 use crate::grant::{ConnKind, Tier};
 use crate::journal_fs;
-#[cfg(test)]
-use crate::journal_guard::Refusal;
-use crate::journal_guard::{checked_chain, Health};
+use crate::journal_guard::{checked_chain, Health, Refusal};
 use crate::rid::{parse_rid, Uuid};
 use std::{
     io::{self, Write},
@@ -247,6 +245,16 @@ pub fn default_root(windows: bool, program_data: Option<&str>) -> PathBuf {
 /// One writer at a time in this process: rotation and append must not interleave.
 static WRITE_LOCK: Mutex<()> = Mutex::new(());
 
+/// The first location refusal an append hit in this process. Never cleared but by a restart: the
+/// guest can undo a junction before the agent polls, and the live check would then look clean.
+static RECORDED: Mutex<Option<Refusal>> = Mutex::new(None);
+
+/// The first refusal [`EventLog::append`] (and so `Session::open`, `Session::end`) hit since the
+/// process started, for `--oinap-status` (`"tamperSource":"recorded"`).
+pub fn recorded_tamper() -> Option<Refusal> {
+    *RECORDED.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// The journal in `dir`. Every directory strictly below `root` down to `dir` is created when
 /// missing and checked before every append ([`crate::journal_guard`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -300,7 +308,14 @@ impl EventLog {
         let mut line = ev.to_json();
         line.push('\n');
         let _guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        self.append_locked(&line)
+        let result = self.append_locked(&line);
+        if let Some(refusal) = result.as_ref().err().and_then(journal_fs::refusal_of) {
+            let mut recorded = RECORDED.lock().unwrap_or_else(|e| e.into_inner());
+            if recorded.is_none() {
+                *recorded = Some(refusal);
+            }
+        }
+        result
     }
 
     /// The location checked afresh, writing and creating nothing (`--oinap-status`).
@@ -852,6 +867,29 @@ mod tests {
             EventLog::new(&file).health(),
             Health::Tamper(Refusal::NotADirectory)
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_refused_append_stays_recorded_after_the_location_is_fixed() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TempDir::new("recorded");
+        let remote = dir.path().join("remote");
+        fs::create_dir(&remote).unwrap();
+        fs::set_permissions(&remote, fs::Permissions::from_mode(0o777)).unwrap();
+        let log = EventLog::new(&remote);
+        assert!(log.append(&vector_connected()).is_err());
+        // The attacker puts things back before the agent polls.
+        fs::set_permissions(&remote, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(log.health(), Health::Clean);
+        // The first refusal of the process is kept (another test may have been first).
+        let recorded = recorded_tamper().expect("a refusal is recorded");
+        let fields = crate::status::journal_fields(Some(recorded), &log.health());
+        assert_eq!(fields.tamper_source, Some("recorded"));
+        assert!(fields.tamper.is_some());
+        // A later clean append does not clear it.
+        log.append(&vector_connected()).unwrap();
+        assert_eq!(recorded_tamper(), Some(recorded));
     }
 
     #[test]

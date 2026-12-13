@@ -225,8 +225,10 @@ pub(crate) fn status_json() -> String {
         .map(|c| c.conn_id)
         .collect();
     // Checked afresh on every call, reading only (a few metadata reads on the IPC task).
-    let (journal_tamper, journal_error) =
-        oinap::status::journal_fields(&oinap::events::EventLog::station().health());
+    let journal = oinap::status::journal_fields(
+        oinap::events::recorded_tamper(),
+        &oinap::events::EventLog::station().health(),
+    );
     oinap::status::to_json(&oinap::status::StatusReport {
         version: crate::VERSION.to_owned(),
         id: Config::get_id(),
@@ -236,8 +238,7 @@ pub(crate) fn status_json() -> String {
         ),
         connections: oinap::status::connections(&oinap::events::open_connections(), &authorised),
         view_password_set: Config::has_oinap_view_password(),
-        journal_tamper,
-        journal_error,
+        journal,
     })
 }
 
