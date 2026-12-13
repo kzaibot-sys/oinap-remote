@@ -1,8 +1,10 @@
 {
-  "app_name": "Oinap Remote",
-  "about_based_on": "RustDesk негізінде, AGPL-3.0",
-  "about_source_code": "Бастапқы код",
   "oinap.err.viewOnly": "Құпиясөз тек көруге арналған. Файлдар мен терминал қолжетімсіз",
   "oinap.err.disabled": "Бұл мүмкіндік клуб компьютерінде өшірілген",
-  "oinap.err.auditUnavailable": "Компьютер қосылу журналын жаза алмайды. Қосылуға тыйым салынды, техникті шақырыңыз"
+  "oinap.err.auditUnavailable": "Компьютер қосылу журналын жаза алмайды. Қосылуға тыйым салынды, техникті шақырыңыз",
+  "oinap.viewOnly": "Тек көру",
+  "oinap.openFromAdmin": "Oinap әкімшілігінен ашыңыз: зал → компьютер → «Қосылу»",
+  "oinap.about.source": "Бастапқы код (AGPL-3.0)",
+  "oinap.about.basedOn": "RustDesk негізінде",
+  "oinap.update.installed": "{0} нұсқасына жаңартылды"
 }

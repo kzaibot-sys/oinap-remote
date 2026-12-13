@@ -99,12 +99,8 @@ pub mod trusted_keys {
     }
 }
 
-/// Oinap strings in ru, kk and en (identical key sets, checked by tests).
-pub mod lang {
-    pub const RU: &str = include_str!("../lang/ru.json");
-    pub const KK: &str = include_str!("../lang/kk.json");
-    pub const EN: &str = include_str!("../lang/en.json");
-}
+/// Oinap strings in ru, kk and en, and the lookup that puts them in front of upstream (`lang.rs`).
+pub mod lang;
 
 #[cfg(test)]
 mod tests {
@@ -141,7 +137,7 @@ mod tests {
             assert!(!s.trim().is_empty(), "{k}: empty string");
             assert!(!s.contains('!'), "{k}: no exclamation marks in UI copy");
             // The About window is the only place allowed to name upstream.
-            if !k.starts_with("about_") {
+            if k != "oinap.about.basedOn" {
                 assert!(!s.contains("RustDesk"), "{k}: no RustDesk in UI copy");
             }
         }

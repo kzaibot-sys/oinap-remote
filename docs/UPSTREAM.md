@@ -56,6 +56,14 @@ Flutter, LLVM, vcpkg берутся из upstream этого тега и вру�
 изменённый, но лишь добавленный в индекс патч ломает `check-series.sh`, конфликтующий патч даёт выход 1 с именем
 патча, правка файла overlay в `work/` отклоняется. Запускается в CI.
 
+`scripts/test-branding.sh` — фикстуры для `scripts/check-l10n.py` (нет ключа, `!`, запрещённая фраза, пустое значение
+отклоняются; длинная казахская строка даёт предупреждение) и `scripts/check-branding.sh` (цветовой литерал вне темы,
+логотип upstream по sha256, правка сгенерированной темы, шрифт). Требует применённого `work/`. Запускается в CI.
+
+**Коммиты в `work/` до `apply.sh`.** `scripts/apply.sh` делает `git checkout -f` и `git clean -ffdx` в `work/`: всё
+некоммитнутое там пропадает. Перед каждым запуском `apply.sh` коммитьте правки в `work/`, а правки overlay сначала
+`git add`.
+
 ## Проверка «нет rustdesk.com»
 
 `scripts/check-no-upstream-hosts.sh <build-dir>` просматривает каждый файл сборки (как `strings`, в ASCII/UTF-8 и

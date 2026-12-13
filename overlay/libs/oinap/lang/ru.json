@@ -1,8 +1,10 @@
 {
-  "app_name": "Oinap Remote",
-  "about_based_on": "Основано на RustDesk, AGPL-3.0",
-  "about_source_code": "Исходный код",
   "oinap.err.viewOnly": "Пароль только для просмотра. Файлы и терминал недоступны",
   "oinap.err.disabled": "Эта функция на ПК клуба выключена",
-  "oinap.err.auditUnavailable": "ПК не может записать журнал подключений. Подключение запрещено, позовите техника"
+  "oinap.err.auditUnavailable": "ПК не может записать журнал подключений. Подключение запрещено, позовите техника",
+  "oinap.viewOnly": "Только просмотр",
+  "oinap.openFromAdmin": "Откройте ПК из админки Oinap: зал → ПК → «Подключиться»",
+  "oinap.about.source": "Исходный код (AGPL-3.0)",
+  "oinap.about.basedOn": "Основано на RustDesk",
+  "oinap.update.installed": "Обновлено до {0}"
 }

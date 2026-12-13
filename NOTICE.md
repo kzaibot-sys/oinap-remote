@@ -25,8 +25,17 @@ branch `applied/<version>`.
 
 ## Not covered by AGPL
 
-Oinap names, logos and other brand assets in `branding/` are not licensed under AGPL-3.0; see
+Oinap names, logos and other brand assets in `branding/` (`logo/`, and the icons rendered from them in
+`overlay/res/oinap/` and `overlay/flutter/assets/oinap/`) are not licensed under AGPL-3.0; see
 `branding/LICENSE-ASSETS.md`. Forks must remove or replace them.
+
+## Third-party
+
+- Golos Text (`branding/fonts/GolosText-Variable.ttf`, merged from the four unicode-range subsets by
+  `scripts/merge-font.py`): Copyright 2019 The Golos Text Project Authors, SIL Open Font License 1.1
+  (`branding/fonts/OFL-GolosText.txt`).
+- The About window names the upstream project and links to the source of the running version and to `LICENSE`;
+  these notices must stay in every build.
 
 ---
 

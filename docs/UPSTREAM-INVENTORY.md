@@ -380,8 +380,11 @@ drop соединения) пишет `disconnected` (`:2898`), ошибка т�
 `upgrade_rustdesk_server_pro*` и `powered_by_me`. Комментарий в коде предполагает, что имя приложения состоит из
 букв, цифр и дефиса. Казахский язык в upstream — код **`kz`** (`src/lang/kz.rs`), не `kk`; русский — `ru`.
 
-**Решение (Task 3/7):** строки Oinap берутся из `libs/oinap/lang/{ru,kk,en}.json`, отображение `kz → kk` делается
-в крейте; `powered_by_me` («Powered by RustDesk») остаётся только в окне «О программе».
+**Решение (Task 3/7, уточнено в Task 6):** строки Oinap берутся из `libs/oinap/lang/{ru,kk,en}.json`, отображение
+`kz → kk` делается в крейте (`oinap::lang::tr`). Патч 0007 в `translate_locale` сначала спрашивает `oinap::lang::tr`, затем
+upstream, и в результате upstream заменяет `RustDesk` на `Oinap Remote` без исключений (`oinap::lang::brand`). Имя
+RustDesk остаётся только в строке `oinap.about.basedOn` окна «О программе»; плашка «Powered by …» на главном окне
+скрыта (`loadPowered`).
 
 ## 9. Регулярное выражение ID для `--set-id`
 
@@ -469,3 +472,33 @@ drop соединения) пишет `disconnected` (`:2898`), ошибка т�
 | Ключ сервера hbbs | `branding/server.toml`: `key = "PENDING-TASK1"` | Task 1 (деплой hbbs/hbbr на paybot-prod) ещё не выполнен. Тест крейта проверяет только непустой `KEY`. **TODO Task 9:** джоб релиза должен отказывать при любом значении `PENDING-*`; сейчас такой проверки нет. |
 | Публичный ключ подписи `oinap-2026-1` | `branding/trusted-keys.json`: `"PENDING-PLAN07-TASK16"` | Ключ создаётся на сервере в плане 07 Task 16 (`oinap-secrets pubkey prod`). Ключ `test` уже настоящий; крейт принимает его только в `#[cfg(test)]` и при сборке с `OINAP_TEST_KEYS=1` (`oinap::trusted_keys`). **TODO Task 9:** релиз отказывает и при `PENDING-*` здесь. |
 | ~~Имя приложения~~ | `APP_NAME` | Решено в Task 3: `APP_NAME = "OinapRemote"`, отображаемое имя `"Oinap Remote"` (`oinap::options::DISPLAY_NAME`), схема `oinap-remote://` — константа (`get_uri_prefix()`, ключ URL Protocol в `get_after_install`/`get_before_uninstall` через `url_scheme()`; ключ `HKCR\.oinapremote` с параметрами установки остаётся от `APP_NAME`). Было: `get_uri_prefix()` и `get_after_install()` выводят из него схему и ключи реестра, а комментарий `lang.rs` предполагает имя без пробелов. Предложение: `APP_NAME = "OinapRemote"` (каналы IPC, каталоги), отображаемое имя «Oinap Remote» отдельно, схема — константа. |
+
+## 14. Логотипы и иконки upstream (sha256)
+
+`scripts/check-branding.sh work/` сравнивает по этому списку каждый файл в `res/`, `flutter/assets/` и
+`flutter/windows/runner/resources/` собранного дерева: файл с таким sha256 означает, что исходный логотип upstream остался.
+Список снят с тега 1.5.5; при переносе на новый тег пересоберите его (`git show <tag>:<путь> | sha256sum`) и допишите
+новые логотипы. Патч 0007 удаляет эти файлы, а их замены лежат в `overlay/res/oinap/` и `overlay/flutter/assets/oinap/`
+(`scripts/gen-icons.sh`). Иконки мобильных платформ (`flutter/android`, `ios`, `macos`) не проверяются: для Oinap Remote
+собирается только Windows.
+
+```sha256
+d1f9e63be757f345cfa3b3a0592ab02897935074e3876419f70fb554cef5872f  res/128x128@2x.png
+8d2523dcc7e61bcd2b39d2e17579c0a75e34b5972c30b8cb125f0015945403c7  res/128x128.png
+efb15457d20c33a3266f8670a406293866feef7d3130e988704db0318ba8d8cc  res/32x32.png
+ffa3be2ea3590f3b5b62b69c0533b1eeb42b3fc1fc1f124b8146bcbc820c6392  res/64x64.png
+9dc3ea42b25890c70a1b31d37e89c39a02a4f2bbc1a7d80cbbf6859a40bb4973  res/icon.png
+6e1d783459bbb7093f3e3474e44fc6ed5e710f583d1586098b2dd86788f36347  res/mac-icon.png
+9cdb04fa68095414b536eb819314a1e018050a7f5ebd9e03771951946c525652  res/mac-tray-dark-x2.png
+19538515700f63b5a5d5c75d7c1f0dc25253cea37f71f8671be80d25f0839f76  res/mac-tray-light-x2.png
+b8df0a6083a43f5602f7bfca1119fdc39ec5a83c3e89198831fe3416d678eb5b  res/icon.ico
+47c04c61824bfeb5916945d74232af798151994251bb4ec58caa4c4897cffe47  res/tray-icon.ico
+6c700c102c8b97331edf35a373c652c531baf2c773739db2d684d5c117382c4f  res/design.svg
+7ba554d8c5e231dac31dbe4d028a15ddc4c78a887249277d9341e36c89205e28  res/logo-header.svg
+9d090a828bd2c8dba6f94252b4f96feea495ebc0681e366a99edc3c119b69a9b  res/logo.svg
+744c397a72fef1144d1d8fc2c1bbd39ba79d5d6d74e5b9e04e99e8982426e42a  res/rustdesk-banner.svg
+4a3874ea1225d2c458636487c74f4c98b1b73dc63bbc8658837973bb46abee1e  res/rustdesk-server-pro-ar.svg
+fd74e32e142f06cc3ac42ba8dba65b6c3a6c11ea690f70bcc80dd0e84838103a  res/scalable.svg
+4d6ecc2b45571382576049095435f41576c02e895b8766ef3f300623c35b3488  flutter/assets/icon.svg
+5a803ca35bd0ac91235706a34c9b27aef6a8d6abd00d351ad51da104a021db5e  flutter/windows/runner/resources/app_icon.ico
+```
