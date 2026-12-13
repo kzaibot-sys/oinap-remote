@@ -4,6 +4,7 @@
   "oinap.err.auditUnavailable": "Компьютер қосылу журналын жаза алмайды. Қосылуға тыйым салынды, техникті шақырыңыз",
   "oinap.viewOnly": "Тек көру",
   "oinap.openFromAdmin": "Oinap әкімшілігінен ашыңыз: зал → компьютер → «Қосылу»",
+  "oinap.more": "Тағы",
   "oinap.about.source": "Бастапқы код (AGPL-3.0)",
   "oinap.about.basedOn": "RustDesk негізінде",
   "oinap.update.installed": "{0} нұсқасына жаңартылды",

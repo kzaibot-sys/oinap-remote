@@ -37,6 +37,9 @@ pub mod station;
 /// `--oinap-apply` request (Task 5).
 pub mod apply;
 
+/// `--oinap-connect` request and the admin client's connect link (Task 7).
+pub mod connect;
+
 /// The agent's station commands and their exit codes (Task 5).
 pub mod cli;
 

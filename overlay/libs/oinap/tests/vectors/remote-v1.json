@@ -74,6 +74,20 @@
       "rid": null
     }
   },
-  "uri": {},
-  "manifest": {}
+  "uri": {
+    "specialChars": {
+      "id": "oq37kpgczt",
+      "pw": "a&b#c+d%e/f=g h",
+      "json": "{\"v\":1,\"id\":\"oq37kpgczt\",\"pw\":\"a&b#c+d%e/f=g h\"}",
+      "uri": "oinap-remote://connect?id=oq37kpgczt&pw=a%26b%23c%2Bd%25e%2Ff%3Dg%20h"
+    }
+  },
+  "manifest": {
+    "admin": {
+      "payload": "{\"v\":1,\"flavor\":\"admin\",\"version\":\"1.5.5-oinap.1\",\"channel\":\"stable\",\"createdAt\":\"2026-12-13T10:00:00.000Z\",\"upstream\":\"1.5.5\",\"msi\":{\"sha256\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"size\":1024},\"notes\":{\"ru\":\"Первый выпуск\",\"kk\":\"Алғашқы шығарылым\",\"en\":\"First release\"}}",
+      "sig": "AhB96TXXaP1MtDJsYDakGiww7ZPVWeQCSgmTU4B3kABfVr-Cs3l41tFftkxjWMFKlQIN3lEQiAgxStoul_PMAw",
+      "keyId": "test",
+      "purpose": "remote_release"
+    }
+  }
 }

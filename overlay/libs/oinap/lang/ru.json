@@ -4,6 +4,7 @@
   "oinap.err.auditUnavailable": "ПК не может записать журнал подключений. Подключение запрещено, позовите техника",
   "oinap.viewOnly": "Только просмотр",
   "oinap.openFromAdmin": "Откройте ПК из админки Oinap: зал → ПК → «Подключиться»",
+  "oinap.more": "Ещё",
   "oinap.about.source": "Исходный код (AGPL-3.0)",
   "oinap.about.basedOn": "Основано на RustDesk",
   "oinap.update.installed": "Обновлено до {0}",

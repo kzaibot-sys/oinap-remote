@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Oinap <dev@oinap.kz>
 Date: Sun, 13 Dec 2026 12:02:26 +0100
-Subject: [PATCH 6/7] oinap: station cli and events
+Subject: [PATCH 6/8] oinap: station cli and events
 
 Station commands for the Oinap agent (a SYSTEM service) and the connection
 journal, fail closed. The logic is in libs/oinap (apply, cli, events, rid,
