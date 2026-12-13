@@ -1,0 +1,41 @@
+name: osv
+
+# Weekly: osv-scanner on the dependency locks of the applied tree. A high or critical finding becomes an issue
+# labelled `security`.
+on:
+  schedule:
+    - cron: "41 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+env:
+  OSV_SCANNER_VERSION: v2.7.1
+  OSV_SCANNER_SHA256: fb7dab19a8bd9bbe5c3189f09d4b7ee1820c9553a23bac202648a56efd2f6ee8
+
+jobs:
+  scan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Self-test of the report parser
+        run: python3 -I scripts/osv-report.py --self-test
+      - name: Apply the series
+        run: scripts/apply.sh
+      - name: Install osv-scanner (pinned, checked)
+        run: |
+          set -euo pipefail
+          curl -fsSL -o "$RUNNER_TEMP/osv-scanner" "https://github.com/google/osv-scanner/releases/download/${OSV_SCANNER_VERSION}/osv-scanner_linux_amd64"
+          echo "${OSV_SCANNER_SHA256}  $RUNNER_TEMP/osv-scanner" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/osv-scanner"
+      - name: Scan work/Cargo.lock and work/flutter/pubspec.lock
+        run: |
+          # Exit 1 means vulnerabilities were found; the report decides what is worth an issue.
+          "$RUNNER_TEMP/osv-scanner" scan source --lockfile work/Cargo.lock --lockfile work/flutter/pubspec.lock --format json --output osv.json || [ $? -eq 1 ]
+      - name: Issues for high and critical findings
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 -I scripts/osv-report.py osv.json

@@ -169,9 +169,29 @@ jobs:
           cargo +stable test --manifest-path overlay/libs/oinap/Cargo.toml --all-features
           cargo +stable test --manifest-path overlay/libs/oinap/Cargo.toml --all-features --test windows_journal -- --nocapture
 
+  vcpkg:
+    name: vcpkg packages (cache)
+    runs-on: windows-latest
+    timeout-minutes: 150
+    steps:
+      - run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Apply the series (vcpkg.json and the toolchain versions of the upstream tag)
+        shell: bash
+        run: |
+          scripts/apply.sh
+          python3 -I scripts/upstream-env.py work/.github/workflows/flutter-build.yml >> "$GITHUB_ENV"
+      - name: vcpkg
+        uses: ./.github/actions/vcpkg-windows
+        with:
+          commit: ${{ env.VCPKG_COMMIT_ID }}
+          save: "true"
+
   build:
     name: ${{ matrix.flavor }} build, package, smoke
-    needs: [bridge]
+    needs: [bridge, vcpkg]
     runs-on: windows-latest
     timeout-minutes: 180
     strategy:
@@ -266,7 +286,7 @@ jobs:
         uses: ./.github/actions/vcpkg-windows
         with:
           commit: ${{ env.VCPKG_COMMIT_ID }}
-          save: ${{ matrix.flavor == 'station' }}
+          save: "false"
 
       - name: Cargo cache (restore)
         id: cargo-cache

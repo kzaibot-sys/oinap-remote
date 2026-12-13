@@ -1,0 +1,26 @@
+name: upstream-watch
+
+# Daily: a new rustdesk/rustdesk or rustdesk-server release, or a published security advisory of rustdesk/rustdesk,
+# becomes an issue here. Security issues get the `security` label: beta within 72 h, stable after a day on beta
+# (docs/UPSTREAM.md).
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  watch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Self-test on the recorded answers
+        run: python3 -I scripts/watch-upstream.py --self-test
+      - name: Watch
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 -I scripts/watch-upstream.py

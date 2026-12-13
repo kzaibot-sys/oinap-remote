@@ -79,3 +79,46 @@ UTF-16LE, без учёта регистра) и завершается с ко�
 | Патч | Что | Статус |
 |---|---|---|
 | `hbb_common: validate CONNECT target host` | `libs/hbb_common/src/proxy.rs`: `http_connect` вставлял имя цели в строку `CONNECT` и заголовок `Host` через `format!` без проверки. Имя с CR/LF давало внедрение заголовков или второго запроса в HTTP(S)-прокси (CRLF injection). Теперь `get_domain_and_port` отклоняет имя с управляющими символами, пробелами, `%` и всё, что не принимает `url::Host::parse` (`ProxyError::TargetParseError`); в запрос идёт нормализованная ASCII-форма `url::Host` (IDNA/punycode), сырой не-ASCII никогда. Первый патч серии. Тест `proxy::tests::connect_target_host_is_validated`. В наших сборках цель — встроенный сервер, поэтому риск низкий. | не отправлено |
+
+## Слежение за upstream и сроки
+
+`.github/workflows/upstream-watch.yml` каждый день в 03:17 UTC (и вручную) запускает `scripts/watch-upstream.py`:
+
+- сравнивает `tag=` из `UPSTREAM` с `releases/latest` у `rustdesk/rustdesk`, а `server_tag=` с `releases/latest` у
+  `rustdesk/rustdesk-server`;
+- читает опубликованные security advisories `rustdesk/rustdesk` новее нашего тега;
+- для нового тега открывает issue `Upstream <tag>` (`Upstream rustdesk-server <tag>` для сервера), для advisory
+  `Security: <GHSA>`. Метка `security` ставится, когда есть advisory или в тексте релиза есть
+  `security|CVE|vulnerab|RCE|bypass`. Повторный запуск второго issue не создаёт (поиск по заголовку среди всех issue).
+
+`scripts/watch-upstream.py --self-test` проверяет это на записанных ответах (`tests/fixtures/watch-*.json`): новый тег
+даёт один issue, тот же тег и старые advisory ничего, новый advisory даёт issue с меткой `security`. Самопроверка идёт и в
+`ci.yml`, и перед каждым ежедневным запуском.
+
+`.github/workflows/osv.yml` раз в неделю (понедельник, 04:41 UTC) гонит `osv-scanner` (закреплён по версии и sha256) по
+`work/Cargo.lock` и `work/flutter/pubspec.lock`; находка high или critical открывает issue `Security: <id> in <пакет>
+<версия>` с меткой `security` (`scripts/osv-report.py`).
+
+### Порядок переноса на новый тег
+
+1. `scripts/rebase.sh <новый тег>`. При конфликте скрипт называет патч; в `work/` разрешить конфликт, `git -C work am
+   --continue`, применить остальные патчи, затем `scripts/rebase.sh --finish <тег>`.
+2. `scripts/apply.sh`, исправить конфликты в `work/`, закоммитить (иначе `apply.sh` сотрёт правки).
+3. `scripts/export-patches.sh`, `scripts/check-series.sh`.
+4. Обновить `UPSTREAM-INVENTORY.md`: пункты, которые поменялись (строка «Tech Stack» плана, версии тулчейнов берутся из
+   upstream сами).
+5. Обновить `UPSTREAM` (`tag`, `commit`, при необходимости `server_tag`), проверить, что закреплённый коммит — тег.
+6. CI: `ci`, `build-windows` (оба флейвора, смоук).
+7. Тег `v<новый>-oinap.1`, релиз, канал `beta`.
+
+### Сроки
+
+| Что | Срок |
+|---|---|
+| Исправление безопасности | бета через 72 часа после выхода в upstream; stable после суток на бете без отказов (`update_rolled_back` = 0) |
+| Обычный минорный релиз upstream | раз в месяц |
+| Образ `rustdesk-server` | тот же порядок через `deploy/remote` монорепо: новый digest, `verify.sh` |
+
+Если за сутки на бете есть `update_rolled_back`, stable откладывается до разбора причины, а в issue остаётся метка
+`security`.
+

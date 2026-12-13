@@ -1,0 +1,149 @@
+name: release
+
+# A tag v<upstream>-oinap.<n> (for example v1.5.5-oinap.1) builds both flavors with the real server
+# (build-windows.yml, production: true), pushes the branch applied/<version>, and then publishes the release:
+# OinapRemote-station-<v>.zip, files.json, OinapRemote-<v>.msi, oinap-remote-<v>-source.tar.gz (AGPL source),
+# SHA256SUMS. A manual run is a dry run: a draft release and PENDING-* keys allowed, nothing public.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version without v, e.g. 1.5.5-oinap.0"
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      dry: ${{ steps.v.outputs.dry }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: v
+        env:
+          EVENT: ${{ github.event_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" = push ]; then v="${REF_NAME#v}"; dry=false; else v="$INPUT_VERSION"; dry=true; fi
+          up="$(sed -n 's/^tag=//p' UPSTREAM)"
+          echo "$v" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+-oinap\.[0-9]+$' || { echo "::error::version $v is not <upstream>-oinap.<n>"; exit 1; }
+          case "$v" in "$up"-oinap.*) ;; *) echo "::error::version $v does not start with the upstream tag $up"; exit 1;; esac
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "dry=$dry" >> "$GITHUB_OUTPUT"
+      - name: A release never carries a placeholder key
+        if: ${{ steps.v.outputs.dry != 'true' }}
+        run: |
+          if grep -n 'PENDING' branding/server.toml branding/trusted-keys.json; then
+            echo "::error::branding/server.toml or branding/trusted-keys.json still has a PENDING-* value; a release refuses it"
+            exit 1
+          fi
+      - name: A real release is public (AGPL source, private vulnerability reporting)
+        if: ${{ steps.v.outputs.dry != 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          vis="$(gh api "repos/$GITHUB_REPOSITORY" --jq .visibility)"
+          [ "$vis" = public ] || { echo "::error::the repository is $vis. At the first release make it public and enable private vulnerability reporting (docs/RELEASING.md)"; exit 1; }
+
+  build:
+    needs: plan
+    uses: ./.github/workflows/build-windows.yml
+    with:
+      production: true
+      version: ${{ needs.plan.outputs.version }}
+
+  publish:
+    needs: [plan, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      DRY: ${{ needs.plan.outputs.dry }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Apply the series (the tree the packages were built from)
+        run: scripts/apply.sh
+
+      - name: Push applied/<version> before anything is published
+        run: |
+          set -euo pipefail
+          # The branch carries the whole history: upstream, vendored submodules, overlay, one commit per patch.
+          up="$(sed -n 's/^tag=//p' UPSTREAM)"
+          git -C work fetch -q --unshallow --no-tags origin "+refs/tags/$up:refs/tags/$up" || true
+          git -C work -c user.name=Oinap -c user.email=dev@oinap.kz tag -f "oinap-remote-$VERSION" oinap
+          git -C work push --force "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "oinap:refs/heads/applied/$VERSION"
+          gh api "repos/$GITHUB_REPOSITORY/branches/applied/$VERSION" --jq .name
+
+      - name: Source archive (work/ without .git and target)
+        run: |
+          set -euo pipefail
+          mkdir -p release
+          tar --exclude=.git --exclude=target --exclude=work/flutter/build \
+              --transform "s,^work,oinap-remote-$VERSION," \
+              -czf "release/oinap-remote-$VERSION-source.tar.gz" work
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: dist-*
+          path: release
+          merge-multiple: true
+
+      - name: SHA256SUMS and release notes
+        run: |
+          set -euo pipefail
+          cd release
+          ls -l
+          for f in "OinapRemote-station-$VERSION.zip" files.json "OinapRemote-$VERSION.msi" "oinap-remote-$VERSION-source.tar.gz"; do
+            [ -s "$f" ] || { echo "::error::missing $f"; exit 1; }
+          done
+          sha256sum "OinapRemote-station-$VERSION.zip" files.json "OinapRemote-$VERSION.msi" "oinap-remote-$VERSION-source.tar.gz" > SHA256SUMS
+          cat SHA256SUMS
+          cd ..
+          up="$(sed -n 's/^tag=//p' UPSTREAM)"
+          commit="$(sed -n 's/^commit=//p' UPSTREAM)"
+          {
+            echo "Oinap Remote $VERSION, based on RustDesk $up ($commit)."
+            echo
+            echo "Source (AGPL-3.0): oinap-remote-$VERSION-source.tar.gz and the branch applied/$VERSION."
+            echo
+            echo "Patches, in the order they are applied:"
+            while read -r p; do
+              [ -n "$p" ] || continue
+              echo "- $(sed -n 's/^Subject: \[PATCH[^]]*\] //p' "patches/$p" | head -1) ($p)"
+            done < <(sed 's/#.*//' patches/series | tr -d ' ' | grep .)
+            echo
+            echo "Files are not signed. Send every file of this release to Microsoft Security Intelligence"
+            echo "(https://www.microsoft.com/en-us/wdsi/filesubmission) as software developer, so SmartScreen and Defender learn them."
+            echo "docs/smartscreen.ru.md, docs/smartscreen.kk.md and docs/smartscreen.en.md tell users what they will see."
+          } > notes.md
+          cat notes.md
+
+      - name: Publish
+        run: |
+          set -euo pipefail
+          flags=()
+          [ "$DRY" = true ] && flags+=(--draft)
+          gh release create "v$VERSION" "${flags[@]}" --target "${GITHUB_SHA}" \
+            --title "Oinap Remote $VERSION" --notes-file notes.md \
+            "release/OinapRemote-station-$VERSION.zip" release/files.json "release/OinapRemote-$VERSION.msi" \
+            "release/oinap-remote-$VERSION-source.tar.gz" release/SHA256SUMS
+          gh release view "v$VERSION" --json assets,isDraft --jq '{draft: .isDraft, assets: [.assets[].name]}'
+
+      - name: The About link resolves
+        run: gh api "repos/$GITHUB_REPOSITORY/branches/applied/$VERSION" --jq '"applied/\(.name) at \(.commit.sha)"'

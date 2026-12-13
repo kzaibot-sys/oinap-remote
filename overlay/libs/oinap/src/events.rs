@@ -458,7 +458,33 @@ mod tests {
             ));
             let _ = fs::remove_dir_all(&dir);
             fs::create_dir_all(&dir).unwrap();
+            #[cfg(windows)]
+            Self::own_like_the_station(&dir);
             TempDir(dir)
+        }
+
+        /// On Windows the journal checks accept only SYSTEM and Administrators as owner and writers,
+        /// but a directory a test creates is owned by, and writable for, the user who runs the tests
+        /// (the station's own directories are created by `journal_fs` with the right owner). Give the
+        /// test directory the shape the station gives its own.
+        #[cfg(windows)]
+        fn own_like_the_station(dir: &Path) {
+            for args in [
+                &["/setowner", "*S-1-5-32-544"][..],
+                &[
+                    "/inheritance:r",
+                    "/grant:r",
+                    "*S-1-5-18:(OI)(CI)F",
+                    "*S-1-5-32-544:(OI)(CI)F",
+                ][..],
+            ] {
+                let out = std::process::Command::new("icacls")
+                    .arg(dir)
+                    .args(args)
+                    .output()
+                    .unwrap();
+                assert!(out.status.success(), "icacls {args:?}: {out:?}");
+            }
         }
 
         pub(crate) fn path(&self) -> &Path {

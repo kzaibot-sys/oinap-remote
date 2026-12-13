@@ -40,7 +40,7 @@ jobs:
       - name: Script syntax
         run: |
           bash -n scripts/*.sh
-          python3 -I -m py_compile scripts/upstream-env.py scripts/check-l10n.py scripts/gen-theme.py scripts/merge-font.py
+          python3 -I -m py_compile scripts/upstream-env.py scripts/check-l10n.py scripts/gen-theme.py scripts/merge-font.py scripts/watch-upstream.py scripts/osv-report.py
 
       - name: Series is reproducible (apply -> export -> no diff against HEAD), work/ is a cargo workspace
         env:
@@ -55,6 +55,11 @@ jobs:
 
       - name: Branding fixtures (check-l10n.py, check-branding.sh)
         run: scripts/test-branding.sh
+
+      - name: Upstream watcher and osv report parser (self-tests on recorded answers)
+        run: |
+          python3 -I scripts/watch-upstream.py --self-test
+          python3 -I scripts/osv-report.py --self-test
 
       - name: Strings in ru, kk, en have identical keys; the applied tree carries the Oinap brand and theme
         run: |

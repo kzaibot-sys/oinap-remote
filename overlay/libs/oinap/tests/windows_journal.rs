@@ -33,7 +33,8 @@ struct Fixture {
 
 impl Fixture {
     fn new(name: &str) -> Fixture {
-        let root = std::env::temp_dir().join(format!("oinap-journal-{name}-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("oinap-journal-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).unwrap();
         let dir = root.join("Oinap").join("remote");
@@ -73,7 +74,9 @@ fn str_path(p: &Path) -> &str {
 #[test]
 fn append_with_sync_data_works_and_the_location_is_clean() {
     let f = Fixture::new("append");
-    f.log.append(&event(1)).expect("append (and sync_data) on the append-only handle");
+    f.log
+        .append(&event(1))
+        .expect("append (and sync_data) on the append-only handle");
     f.log.append(&event(2)).unwrap();
     let text = fs::read_to_string(f.log.path()).unwrap();
     assert_eq!(text.lines().count(), 2);
@@ -101,11 +104,23 @@ fn junction_in_place_of_the_journal_directory_is_refused() {
     // The station's own directory is protected; the administrator (SYSTEM equivalent here) may
     // still replace it, which is the attack the check must see.
     run("cmd", &["/C", "rmdir", "/S", "/Q", str_path(&remote)]);
-    run("cmd", &["/C", "mklink", "/J", str_path(&remote), str_path(&elsewhere)]);
+    run(
+        "cmd",
+        &[
+            "/C",
+            "mklink",
+            "/J",
+            str_path(&remote),
+            str_path(&elsewhere),
+        ],
+    );
     let e = f.log.append(&event(2)).expect_err("a junction");
     assert_eq!(refusal(&e), Some(Refusal::ReparsePoint), "{e}");
     assert_eq!(f.log.health(), Health::Tamper(Refusal::ReparsePoint));
-    assert!(!elsewhere.join("events.jsonl").exists(), "nothing written through the junction");
+    assert!(
+        !elsewhere.join("events.jsonl").exists(),
+        "nothing written through the junction"
+    );
 }
 
 #[test]

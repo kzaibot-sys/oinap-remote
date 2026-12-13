@@ -1,0 +1,36 @@
+{
+  "name": "a new tag opens one issue",
+  "upstream": {
+    "tag": "1.5.5",
+    "server_tag": "1.1.16",
+    "commit": "c8fcee54fa301850cbe22190e0c2dc38ba4f67bf"
+  },
+  "api": {
+    "/repos/rustdesk/rustdesk/releases/latest": {
+      "tag_name": "1.5.6",
+      "name": "1.5.6",
+      "body": "Fix clipboard sync and a crash on exit",
+      "html_url": "https://github.com/rustdesk/rustdesk/releases/tag/1.5.6"
+    },
+    "/repos/rustdesk/rustdesk-server/releases/latest": {
+      "tag_name": "1.1.16",
+      "name": "1.1.16",
+      "body": "",
+      "html_url": ""
+    },
+    "/repos/rustdesk/rustdesk/releases/tags/1.5.5": {
+      "tag_name": "1.5.5",
+      "published_at": "2026-11-20T10:00:00Z"
+    },
+    "/repos/rustdesk/rustdesk/security-advisories": []
+  },
+  "existing_titles": [],
+  "expect": [
+    {
+      "title": "Upstream 1.5.6",
+      "labels": [
+        "upstream"
+      ]
+    }
+  ]
+}

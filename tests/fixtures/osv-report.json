@@ -1,0 +1,29 @@
+{
+  "results": [
+    {
+      "source": {"path": "work/Cargo.lock", "type": "lockfile"},
+      "packages": [
+        {
+          "package": {"name": "tokio", "version": "1.0.0", "ecosystem": "crates.io"},
+          "vulnerabilities": [{"id": "GHSA-high-0001", "summary": "Use after free", "database_specific": {"severity": "HIGH"}}],
+          "groups": [{"ids": ["GHSA-high-0001"], "max_severity": "7.5"}]
+        },
+        {
+          "package": {"name": "serde", "version": "1.0.0", "ecosystem": "crates.io"},
+          "vulnerabilities": [{"id": "GHSA-mod-0003", "summary": "Minor", "database_specific": {"severity": "MODERATE"}}],
+          "groups": [{"ids": ["GHSA-mod-0003"], "max_severity": "5.3"}]
+        }
+      ]
+    },
+    {
+      "source": {"path": "work/flutter/pubspec.lock", "type": "lockfile"},
+      "packages": [
+        {
+          "package": {"name": "some_dart", "version": "2.3.4", "ecosystem": "Pub"},
+          "vulnerabilities": [{"id": "GHSA-crit-0002", "summary": "Remote code execution", "database_specific": {"severity": "CRITICAL"}}],
+          "groups": [{"ids": ["GHSA-crit-0002"], "max_severity": "9.8"}]
+        }
+      ]
+    }
+  ]
+}
