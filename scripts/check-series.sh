@@ -11,7 +11,8 @@ WORK="${OINAP_WORK:-$ROOT/work}"
 "$ROOT/scripts/apply.sh"
 "$ROOT/scripts/export-patches.sh"
 
-if ! git -C "$ROOT" diff --exit-code -- patches/; then
+# Against HEAD, not the index: a staged but wrong patch must fail too.
+if ! git -C "$ROOT" diff --exit-code HEAD -- patches/; then
   echo "check-series: patches/ changed after apply+export; the series is not reproducible" >&2
   exit 1
 fi

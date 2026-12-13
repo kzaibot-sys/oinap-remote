@@ -18,22 +18,36 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install Rust (stable, clippy, rustfmt)
         run: |
           rustup toolchain install stable --profile minimal --component clippy,rustfmt
           rustup default stable
 
+      - name: Cargo cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            overlay/libs/oinap/target
+          key: cargo-${{ runner.os }}-${{ hashFiles('UPSTREAM', 'overlay/libs/oinap/Cargo.toml') }}
+          restore-keys: cargo-${{ runner.os }}-
+
       - name: Script syntax
         run: |
           bash -n scripts/*.sh
           python3 -I -m py_compile scripts/upstream-env.py
 
-      - name: Series is reproducible (apply -> export -> no diff), work/ is a cargo workspace
+      - name: Series is reproducible (apply -> export -> no diff against HEAD), work/ is a cargo workspace
         env:
           OINAP_METADATA_DEPS: "1"
         run: scripts/check-series.sh
+
+      - name: Series tooling fixtures (symlink, round trip, staged patch, conflict, overlay edit)
+        run: scripts/test-series.sh
 
       - name: Upstream toolchain versions
         run: python3 -I scripts/upstream-env.py work/.github/workflows/flutter-build.yml
@@ -42,6 +56,11 @@ jobs:
         run: cargo test --manifest-path overlay/libs/oinap/Cargo.toml --all-features
 
       - name: oinap crate tests (admin flavor, no features)
+        run: cargo test --manifest-path overlay/libs/oinap/Cargo.toml
+
+      - name: oinap crate tests (OINAP_TEST_KEYS=1 build)
+        env:
+          OINAP_TEST_KEYS: "1"
         run: cargo test --manifest-path overlay/libs/oinap/Cargo.toml
 
       - name: oinap crate clippy

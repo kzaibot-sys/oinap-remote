@@ -27,6 +27,45 @@ pub mod server {
     include!(concat!(env!("OUT_DIR"), "/server.rs"));
 }
 
+/// Public keys that may sign `remote_release` manifests, from `branding/trusted-keys.json`.
+///
+/// The `test` key is accepted only in `#[cfg(test)]` builds and in builds made with
+/// `OINAP_TEST_KEYS=1`; production builds know only the production keys.
+pub mod trusted_keys {
+    mod generated {
+        include!(concat!(env!("OUT_DIR"), "/trusted_keys.rs"));
+    }
+    pub use generated::PRODUCTION;
+
+    /// Whether this build accepts the `test` key.
+    pub const fn test_keys_allowed() -> bool {
+        cfg!(any(test, oinap_test_keys))
+    }
+
+    /// The base64url public key for `key_id`, if this build trusts it.
+    ///
+    /// Outside `#[cfg(test)]` the `test` key is refused unless built with `OINAP_TEST_KEYS=1`:
+    ///
+    /// ```
+    /// let built_with_test_keys = option_env!("OINAP_TEST_KEYS") == Some("1");
+    /// assert_eq!(oinap::trusted_keys::test_keys_allowed(), built_with_test_keys);
+    /// assert_eq!(oinap::trusted_keys::public_key("test").is_some(), built_with_test_keys);
+    /// ```
+    pub fn public_key(key_id: &str) -> Option<&'static str> {
+        lookup(key_id, test_keys_allowed())
+    }
+
+    pub(crate) fn lookup(key_id: &str, allow_test: bool) -> Option<&'static str> {
+        if key_id == generated::TEST.0 {
+            return allow_test.then_some(generated::TEST.1);
+        }
+        PRODUCTION
+            .iter()
+            .find(|(id, _)| *id == key_id)
+            .map(|(_, key)| *key)
+    }
+}
+
 /// Oinap strings in ru, kk and en (identical key sets, checked by tests).
 pub mod lang {
     pub const RU: &str = include_str!("../lang/ru.json");
@@ -103,5 +142,27 @@ mod tests {
         .unwrap();
         assert_eq!(v["test"], "6kpsY-KcUgq-9VB7Ey7F-ZVHdq6-vnuSQh7qaRRG0iw");
         assert!(v["oinap-2026-1"].is_string());
+        // Every non-test key in the file is a production key, and only those.
+        let obj = v.as_object().unwrap();
+        let production: Vec<_> = obj.keys().filter(|k| *k != "test").collect();
+        assert_eq!(production.len(), trusted_keys::PRODUCTION.len());
+        for id in production {
+            assert_eq!(trusted_keys::public_key(id), obj[id].as_str());
+        }
+    }
+
+    #[test]
+    fn test_key_is_gated() {
+        const TEST_KEY: &str = "6kpsY-KcUgq-9VB7Ey7F-ZVHdq6-vnuSQh7qaRRG0iw";
+        assert!(
+            trusted_keys::test_keys_allowed(),
+            "cfg(test) accepts the test key"
+        );
+        assert_eq!(trusted_keys::public_key("test"), Some(TEST_KEY));
+        assert_eq!(trusted_keys::lookup("test", true), Some(TEST_KEY));
+        assert_eq!(trusted_keys::lookup("test", false), None);
+        assert!(trusted_keys::PRODUCTION.iter().all(|(id, _)| *id != "test"));
+        assert!(trusted_keys::lookup("oinap-2026-1", false).is_some());
+        assert_eq!(trusted_keys::lookup("unknown", true), None);
     }
 }

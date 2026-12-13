@@ -10,6 +10,8 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WORK="${OINAP_WORK:-$ROOT/work}"
 TAG_OVERRIDE=""
+# shellcheck source=scripts/lib-overlay.sh
+. "$ROOT/scripts/lib-overlay.sh"
 
 usage() { echo "usage: scripts/apply.sh [--tag TAG]" >&2; exit 64; }
 
@@ -84,18 +86,19 @@ if [ -f "$WORK/.gitmodules" ]; then
 fi
 
 # Overlay and branding: one commit, excluded from the exported patches.
-# Only files git sees (tracked or untracked-not-ignored): no target/, Cargo.lock or other build output.
+# Only committed/staged regular files (scripts/lib-overlay.sh): no symlinks, no untracked or ignored
+# files, no build output.
 rm -rf "$WORK/branding"
+files_list="$(mktemp)"
+trap 'rm -f "$files_list"' EXIT
+overlay_files "$ROOT" > "$files_list"
 added=()
 while IFS= read -r -d '' f; do
-  case "$f" in
-    overlay/*) dest="${f#overlay/}" ;;
-    *) dest="$f" ;;
-  esac
+  dest="$(overlay_dest "$f")"
   mkdir -p "$WORK/$(dirname "$dest")"
-  cp -p "$ROOT/$f" "$WORK/$dest"
+  cp -- "$ROOT/$f" "$WORK/$dest"
   added+=("$dest")
-done < <(git -C "$ROOT" ls-files -z --cached --others --exclude-standard -- overlay branding)
+done < "$files_list"
 [ "${#added[@]}" -eq 0 ] || g add -f -- "${added[@]}"
 g commit -q --allow-empty -m "oinap: overlay"
 g tag -f oinap-overlay >/dev/null

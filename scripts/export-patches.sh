@@ -12,11 +12,17 @@ git -C "$WORK" rev-parse -q --verify oinap-overlay >/dev/null \
 git -C "$WORK" rev-parse -q --verify refs/heads/oinap >/dev/null \
   || { echo "export: work/ has no branch oinap" >&2; exit 1; }
 
-# Paths owned by overlay/ and branding/ (as scripts/apply.sh copies them).
+# Paths owned by overlay/ and branding/, the same list scripts/apply.sh copies.
+# shellcheck source=scripts/lib-overlay.sh
+. "$ROOT/scripts/lib-overlay.sh"
+files_list="$(mktemp)"
+trap 'rm -f "$files_list"' EXIT
+overlay_files "$ROOT" > "$files_list"
 owned=("branding")
 while IFS= read -r -d '' f; do
-  owned+=("${f#overlay/}")
-done < <(git -C "$ROOT" ls-files -z --cached --others --exclude-standard -- overlay)
+  [ "${f#branding/}" = "$f" ] || continue
+  owned+=("$(overlay_dest "$f")")
+done < "$files_list"
 excludes=()
 for p in "${owned[@]}"; do excludes+=(":(exclude)$p"); done
 

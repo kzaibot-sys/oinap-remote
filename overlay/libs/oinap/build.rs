@@ -78,6 +78,68 @@ fn main() {
             value
         ));
     }
-    let out = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR")).join("server.rs");
+    let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
+    let out = out_dir.join("server.rs");
     fs::write(&out, code).unwrap_or_else(|e| panic!("cannot write {}: {e}", out.display()));
+
+    trusted_keys(
+        &dir.join("trusted-keys.json"),
+        &out_dir.join("trusted_keys.rs"),
+    );
+}
+
+/// `trusted-keys.json` is a flat object of `"keyId": "base64url key"` strings.
+fn parse_flat_json(text: &str, path: &str) -> Vec<(String, String)> {
+    let body = text
+        .trim()
+        .strip_prefix('{')
+        .and_then(|t| t.strip_suffix('}'))
+        .unwrap_or_else(|| panic!("{path}: expected a JSON object"));
+    let mut out = Vec::new();
+    for item in body.split(',').map(str::trim).filter(|i| !i.is_empty()) {
+        let (k, v) = item
+            .split_once(':')
+            .unwrap_or_else(|| panic!("{path}: expected \"id\": \"key\", got {item}"));
+        let unquote = |s: &str| -> String {
+            let s = s.trim();
+            let inner = s
+                .strip_prefix('"')
+                .and_then(|x| x.strip_suffix('"'))
+                .unwrap_or_else(|| panic!("{path}: {s} must be a JSON string"));
+            if inner.is_empty() || inner.contains(['"', '\\']) {
+                panic!("{path}: empty string or escapes in {s}");
+            }
+            inner.to_string()
+        };
+        out.push((unquote(k), unquote(v)));
+    }
+    out
+}
+
+/// Generates `PRODUCTION` (every key except `test`) and `TEST` (the `test` key).
+/// `OINAP_TEST_KEYS=1` at build time sets `cfg(oinap_test_keys)`, which accepts the test key
+/// outside `#[cfg(test)]`.
+fn trusted_keys(path: &std::path::Path, out: &std::path::Path) {
+    println!("cargo:rustc-check-cfg=cfg(oinap_test_keys)");
+    println!("cargo:rerun-if-env-changed=OINAP_TEST_KEYS");
+    if env::var("OINAP_TEST_KEYS").as_deref() == Ok("1") {
+        println!("cargo:rustc-cfg=oinap_test_keys");
+    }
+    let display = path.display().to_string();
+    let text = fs::read_to_string(path).unwrap_or_else(|e| panic!("cannot read {display}: {e}"));
+    let keys = parse_flat_json(&text, &display);
+    let mut production = String::new();
+    let mut test = None;
+    for (id, key) in &keys {
+        if id == "test" {
+            test = Some(key.clone());
+        } else {
+            production.push_str(&format!("    ({id:?}, {key:?}),\n"));
+        }
+    }
+    let test = test.unwrap_or_else(|| panic!("{display}: missing `test` key"));
+    let code = format!(
+        "pub const PRODUCTION: &[(&str, &str)] = &[\n{production}];\npub const TEST: (&str, &str) = (\"test\", {test:?});\n"
+    );
+    fs::write(out, code).unwrap_or_else(|e| panic!("cannot write {}: {e}", out.display()));
 }

@@ -7,8 +7,9 @@
 1. `UPSTREAM` → `git fetch --depth 1` тега, проверка, что тег указывает на закреплённый commit;
 2. подмодули upstream (`libs/hbb_common`) вклеиваются в дерево коммитом `oinap: vendor upstream submodules`
    (иначе патчи не могли бы их менять, а архив исходников их бы не содержал);
-3. `overlay/` и `branding/` (только файлы, которые видит git: без `target/`, `Cargo.lock`) — коммит
-   `oinap: overlay`, тег `oinap-overlay`;
+3. `overlay/` и `branding/` — коммит `oinap: overlay`, тег `oinap-overlay`. Берутся только обычные файлы из
+   индекса git (`git ls-files --cached`, `scripts/lib-overlay.sh`): новый файл overlay нужно сначала `git add`;
+   неотслеживаемые файлы, `target/`, символические ссылки пропускаются, пути с `..` отклоняются;
 4. `patches/*.patch` в порядке `patches/series` через `git am --3way`; ветка `oinap`.
 
 ## Изменить патч или добавить новый
@@ -21,7 +22,7 @@ git commit -am "oinap(server): baked-in id/relay server and key"
 # правка старого патча: git rebase -i oinap-overlay (локально) и fixup нужного коммита
 cd ..
 scripts/export-patches.sh   # patches/ и series пересобраны
-scripts/check-series.sh     # серия воспроизводится
+scripts/check-series.sh     # серия воспроизводится (сравнение с HEAD)
 git add patches && git commit
 ```
 
@@ -43,3 +44,10 @@ scripts/rebase.sh 1.5.6
 
 `python3 scripts/upstream-env.py work/.github/workflows/flutter-build.yml >> "$GITHUB_ENV"` — версии Rust,
 Flutter, LLVM, vcpkg берутся из upstream этого тега и вручную не дублируются.
+
+## Тесты скриптов
+
+`scripts/test-series.sh` прогоняет фикстуры во временной копии репозитория (настоящие `patches/` и `work/` не
+трогаются): символическая ссылка в overlay не копируется, пробный патч проходит apply → export байт в байт,
+изменённый, но лишь добавленный в индекс патч ломает `check-series.sh`, конфликтующий патч даёт выход 1 с именем
+патча, правка файла overlay в `work/` отклоняется. Запускается в CI.

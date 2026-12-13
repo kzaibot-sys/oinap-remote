@@ -234,6 +234,6 @@ Global Constraints.
 
 | Что | Где | Когда |
 |---|---|---|
-| Ключ сервера hbbs | `branding/server.toml`: `key = "PENDING-TASK1"` | Task 1 (деплой hbbs/hbbr на paybot-prod) ещё не выполнен. Тест крейта проверяет только непустой `KEY`. Выпуск релиза с `PENDING-*` запрещает CI релиза (Task 9). |
-| Публичный ключ подписи `oinap-2026-1` | `branding/trusted-keys.json`: `"PENDING-PLAN07-TASK16"` | Ключ создаётся на сервере в плане 07 Task 16 (`oinap-secrets pubkey prod`). Ключ `test` уже настоящий. |
+| Ключ сервера hbbs | `branding/server.toml`: `key = "PENDING-TASK1"` | Task 1 (деплой hbbs/hbbr на paybot-prod) ещё не выполнен. Тест крейта проверяет только непустой `KEY`. **TODO Task 9:** джоб релиза должен отказывать при любом значении `PENDING-*`; сейчас такой проверки нет. |
+| Публичный ключ подписи `oinap-2026-1` | `branding/trusted-keys.json`: `"PENDING-PLAN07-TASK16"` | Ключ создаётся на сервере в плане 07 Task 16 (`oinap-secrets pubkey prod`). Ключ `test` уже настоящий; крейт принимает его только в `#[cfg(test)]` и при сборке с `OINAP_TEST_KEYS=1` (`oinap::trusted_keys`). **TODO Task 9:** релиз отказывает и при `PENDING-*` здесь. |
 | Имя приложения | `APP_NAME` | Решить в Task 3: `get_uri_prefix()` и `get_after_install()` выводят из него схему и ключи реестра, а комментарий `lang.rs` предполагает имя без пробелов. Предложение: `APP_NAME = "OinapRemote"` (каналы IPC, каталоги), отображаемое имя «Oinap Remote» отдельно, схема — константа. |
