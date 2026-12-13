@@ -482,7 +482,7 @@ mod tests {
                 ],
             ];
             if !user.is_empty() {
-                steps.push(vec!["/remove:g".into(), user]);
+                steps.push(vec!["/remove:g".into(), user.clone()]);
             }
             for args in steps {
                 let out = std::process::Command::new("icacls")
@@ -498,7 +498,9 @@ mod tests {
                 .unwrap();
             let shown = String::from_utf8_lossy(&shown.stdout).to_string();
             assert!(
-                !shown.contains("Users") && !shown.contains("runneradmin"),
+                !shown.contains("BUILTIN\\Users")
+                    && !shown.contains("Everyone")
+                    && (user.is_empty() || !shown.contains(&user)),
                 "test directory ACL: {shown}"
             );
         }
