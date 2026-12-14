@@ -25,14 +25,14 @@
     </StandardDirectory>
 
     <!-- Start menu shortcut "Oinap Remote". -->
-    <Component Id="StartMenuShortcut" Directory="ProgramMenuFolder" Guid="*">
+    <Component Id="StartMenuShortcut" Directory="ProgramMenuFolder" Guid="6F1E2C34-5B7A-4D18-9C3E-0A41B7D2E501">
       <Shortcut Id="StartMenuLink" Name="Oinap Remote" Description="Oinap Remote"
                 Target="[INSTALLFOLDER]OinapRemote.exe" WorkingDirectory="INSTALLFOLDER" />
       <RegistryValue Root="HKCU" Key="Software\Oinap\Remote" Name="StartMenuShortcut" Type="integer" Value="1" KeyPath="yes" />
     </Component>
 
     <!-- HKCU\Software\Classes\oinap-remote: the scheme links from the Oinap admin panel open the program. -->
-    <Component Id="UrlProtocol" Directory="INSTALLFOLDER" Guid="*">
+    <Component Id="UrlProtocol" Directory="INSTALLFOLDER" Guid="6F1E2C34-5B7A-4D18-9C3E-0A41B7D2E502">
       <RegistryKey Root="HKCU" Key="Software\Classes\oinap-remote">
         <RegistryValue Type="string" Value="URL:Oinap Remote" />
         <RegistryValue Name="URL Protocol" Type="string" Value="" />

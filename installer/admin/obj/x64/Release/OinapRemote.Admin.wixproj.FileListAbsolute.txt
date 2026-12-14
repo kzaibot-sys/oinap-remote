@@ -1,0 +1,1 @@
+/root/pcserver/oinap-remote/installer/admin/obj/x64/Release/OinapRemote.Admin.wixproj.CoreCompileInputs.cache

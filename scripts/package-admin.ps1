@@ -35,7 +35,14 @@ try {
 
     # Files.g.wxs: one component per file, keyed by an HKCU value (per-user packages need a registry key
     # path), one RemoveFolder per directory.
-    $root = $stage.TrimEnd('\') + '\'
+    # Component GUIDs are explicit (registry key paths forbid Guid="*"): a name-based GUID per path, so
+    # an upgrade sees the same component for the same file.
+    function New-NameGuid([string]$Name) {
+        $md5 = [System.Security.Cryptography.MD5]::Create()
+        try { $b = $md5.ComputeHash([System.Text.Encoding]::UTF8.GetBytes("oinap-remote-admin:$Name")) } finally { $md5.Dispose() }
+        ([guid]::new($b)).ToString().ToUpperInvariant()
+    }
+    $root = $stage.TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
     $dirs = @{ '' = 'INSTALLFOLDER' }
     $dirXml = New-Object System.Text.StringBuilder
     $n = 0
@@ -55,18 +62,19 @@ try {
     $i = 0
     foreach ($f in Get-ChildItem -Recurse -File $stage | Sort-Object FullName) {
         $i++
-        $rel = $f.FullName.Substring($root.Length)
-        $relDir = Split-Path $rel -Parent
+        $rel = $f.FullName.Substring($root.Length).Replace('/', '\')
+        $k = $rel.LastIndexOf('\')
+        $relDir = if ($k -ge 0) { $rel.Substring(0, $k) } else { '' }
         $dirId = $dirs[$relDir]
         $src = '$(SourceDir)\' + $rel
         $esc = [System.Security.SecurityElement]::Escape($src)
-        [void]$comp.Append("<Component Id=`"c$i`" Directory=`"$dirId`" Guid=`"*`"><File Id=`"f$i`" Source=`"$esc`" /><RegistryValue Root=`"HKCU`" Key=`"Software\Oinap\Remote\Files`" Name=`"c$i`" Type=`"integer`" Value=`"1`" KeyPath=`"yes`" /></Component>")
+        [void]$comp.Append("<Component Id=`"c$i`" Directory=`"$dirId`" Guid=`"$(New-NameGuid "file:$rel")`"><File Id=`"f$i`" Source=`"$esc`" /><RegistryValue Root=`"HKCU`" Key=`"Software\Oinap\Remote\Files`" Name=`"c$i`" Type=`"integer`" Value=`"1`" KeyPath=`"yes`" /></Component>")
     }
     $removes = New-Object System.Text.StringBuilder
     $j = 0
     foreach ($kv in $dirs.GetEnumerator()) {
         $j++
-        [void]$removes.Append("<Component Id=`"r$j`" Directory=`"$($kv.Value)`" Guid=`"*`"><RemoveFolder Id=`"rf$j`" On=`"uninstall`" /><RegistryValue Root=`"HKCU`" Key=`"Software\Oinap\Remote\Folders`" Name=`"r$j`" Type=`"integer`" Value=`"1`" KeyPath=`"yes`" /></Component>")
+        [void]$removes.Append("<Component Id=`"r$j`" Directory=`"$($kv.Value)`" Guid=`"$(New-NameGuid "dir:$($kv.Key)")`"><RemoveFolder Id=`"rf$j`" On=`"uninstall`" /><RegistryValue Root=`"HKCU`" Key=`"Software\Oinap\Remote\Folders`" Name=`"r$j`" Type=`"integer`" Value=`"1`" KeyPath=`"yes`" /></Component>")
     }
     $ids = (1..$i | ForEach-Object { "<ComponentRef Id=`"c$_`" />" }) + (1..$j | ForEach-Object { "<ComponentRef Id=`"r$_`" />" })
     $wxs = @"

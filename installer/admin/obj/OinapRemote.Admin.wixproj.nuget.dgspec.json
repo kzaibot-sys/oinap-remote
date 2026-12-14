@@ -1,0 +1,39 @@
+{
+  "format": 1,
+  "restore": {
+    "/root/pcserver/oinap-remote/installer/admin/OinapRemote.Admin.wixproj": {}
+  },
+  "projects": {
+    "/root/pcserver/oinap-remote/installer/admin/OinapRemote.Admin.wixproj": {
+      "version": "1.0.0",
+      "restore": {
+        "projectUniqueName": "/root/pcserver/oinap-remote/installer/admin/OinapRemote.Admin.wixproj",
+        "projectName": "OinapRemote",
+        "projectPath": "/root/pcserver/oinap-remote/installer/admin/OinapRemote.Admin.wixproj",
+        "packagesPath": "/root/.nuget/packages/",
+        "outputPath": "/root/pcserver/oinap-remote/installer/admin/obj/",
+        "projectStyle": "PackageReference",
+        "configFilePaths": [
+          "/root/.nuget/NuGet/NuGet.Config"
+        ],
+        "originalTargetFrameworks": [
+          "native"
+        ],
+        "sources": {
+          "https://api.nuget.org/v3/index.json": {}
+        },
+        "frameworks": {
+          "native": {
+            "targetAlias": "native",
+            "projectReferences": {}
+          }
+        }
+      },
+      "frameworks": {
+        "native": {
+          "targetAlias": "native"
+        }
+      }
+    }
+  }
+}
