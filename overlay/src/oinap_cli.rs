@@ -4,8 +4,8 @@
 //!   --oinap-close-all`, dispatched from `core_main` after the launch gate checked the exact
 //!   argument list and the token): [`run`] drives `oinap::cli` over the station's main IPC pipe
 //!   ([`PipeClient`]). Before anything is sent, the process serving the pipe must be LocalSystem
-//!   in session 0 (`GetNamedPipeServerProcessId`, then that process's token user, and
-//!   `GetNamedPipeServerSessionId`); otherwise the command exits with `oinap::cli::EXIT_TAMPER`
+//!   (`GetNamedPipeServerProcessId`, then that process's token user;
+//!   the session is not checked); otherwise the command exits with `oinap::cli::EXIT_TAMPER`
 //!   and sends nothing.
 //! - In the server process (the main IPC server, `ipc.rs` `oinap_agent_request`): [`status_json`]
 //!   and [`close_all_connections`].
@@ -161,6 +161,7 @@ impl StationIpc for PipeClient {
             let pid = self.conn.oinap_server_pid()?;
             let system = crate::platform::windows::is_process_running_as_system(pid).ok();
             let session = self.conn.oinap_server_session_id();
+            log::info!("oinap: pipe server pid={pid} system={system:?} session={session:?}");
             Some(oinap::cli::pipe_server_trusted(system, session))
         }
         #[cfg(not(windows))]

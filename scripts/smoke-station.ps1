@@ -59,6 +59,7 @@ function Save-Logs {
     $logs = Join-Path $OutDir 'logs'
     New-Item -ItemType Directory -Force -Path $logs | Out-Null
     $places = @(
+        'C:\Windows\ServiceProfiles\LocalService\AppData\Roaming\OinapRemote',
         'C:\Windows\System32\config\systemprofile\AppData\Roaming\OinapRemote',
         'C:\Windows\System32\config\systemprofile\AppData\Local\OinapRemote',
         (Join-Path $env:APPDATA 'OinapRemote'),
@@ -137,6 +138,11 @@ try {
     Assert-That (-not (Test-Path 'Registry::HKEY_CLASSES_ROOT\oinap-remote')) 'HKCR\oinap-remote is not created on the station'
 
     if (-not $Production) {
+        Write-Host '  OinapRemote processes (diagnostics):'
+        Get-CimInstance Win32_Process -Filter "Name='OinapRemote.exe'" | ForEach-Object {
+            $o = Invoke-CimMethod -InputObject $_ -MethodName GetOwner -ErrorAction SilentlyContinue
+            Write-Host ("    pid={0} session={1} owner={2}\{3} cmd={4}" -f $_.ProcessId, $_.SessionId, $o.Domain, $o.User, $_.CommandLine)
+        }
         Write-Step '--oinap-apply (as SYSTEM, stdin vector apply.valid), then registration'
         $stdinB64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($apply.stdin))
         $applyScript = @"
@@ -170,16 +176,17 @@ do { `$r = Invoke-Program -Exe '$installed' -Arguments '--oinap-apply' -Stdin `$
     New-LocalUser -Name $Guest -Password $secure -PasswordNeverExpires -AccountNeverExpires | Out-Null
     Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $Guest
     $cred = New-Object System.Management.Automation.PSCredential($Guest, $secure)
-    $cfgGlob = 'C:\Windows\System32\config\systemprofile\AppData\Roaming\OinapRemote\config\*.toml'
+    # The service runs as LocalSystem; hbb_common maps its systemprofile to ServiceProfiles\LocalService.
+    $cfgGlob = 'C:\Windows\ServiceProfiles\LocalService\AppData\Roaming\OinapRemote\config\*.toml'
     function Get-ConfigHashes { @(Get-ChildItem $cfgGlob -ErrorAction SilentlyContinue | Sort-Object Name | ForEach-Object { "$($_.Name):$((Get-FileHash -Algorithm SHA256 $_.FullName).Hash)" }) }
-    $before = Get-ConfigHashes
+    $before = @(Get-ConfigHashes)
     Assert-That ($before.Count -gt 0) 'the service config file exists (so the hash comparison means something)' $cfgGlob
     $g1 = Invoke-Program -Exe $installed -Arguments '--password x' -Credential $cred -TimeoutSec 20
-    $after = Get-ConfigHashes
+    $after = @(Get-ConfigHashes)
     if (($before -join ';') -ne ($after -join ';')) {
         # The service may rewrite its own file between the two reads; a second attempt must then leave it as it was.
         $g1 = Invoke-Program -Exe $installed -Arguments '--password x' -Credential $cred -TimeoutSec 20
-        $again = Get-ConfigHashes
+        $again = @(Get-ConfigHashes)
         Assert-That (($after -join ';') -eq ($again -join ';')) 'guest: --password x leaves the config file of the service as it was (sha256, second attempt)' "$($after -join ';') vs $($again -join ';')"
     } else {
         Assert-That $true 'guest: --password x leaves the config file of the service as it was (sha256)'

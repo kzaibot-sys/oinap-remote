@@ -1103,6 +1103,19 @@ index 88d18544eb8f6d95aeb595a98736015eaa3c1aa9..790d472ce50a7c0c28c38d4e593fc58e
              VALUE "ProductVersion", VERSION_AS_STRING "\0"
          END
      END
+diff --git a/flutter/windows/runner/main.cpp b/flutter/windows/runner/main.cpp
+index 4ac6b9983d47db6f6e7a13f0558c637d59247c2c..c02debdb97ab196e662f678acc5bc6e0cee74459 100644
+--- a/flutter/windows/runner/main.cpp
++++ b/flutter/windows/runner/main.cpp
+@@ -84,7 +84,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
+         command_line_arguments.end());
+   }
+ 
+-  std::wstring app_name = L"RustDesk";
++  std::wstring app_name = L"Oinap Remote";
+   FUNC_RUSTDESK_GET_APP_NAME get_rustdesk_app_name = (FUNC_RUSTDESK_GET_APP_NAME)GetProcAddress(hInstance, "get_rustdesk_app_name");
+   if (get_rustdesk_app_name) {
+     wchar_t app_name_buffer[512] = {0};
 diff --git a/flutter/windows/runner/resources/app_icon.ico b/flutter/windows/runner/resources/app_icon.ico
 deleted file mode 100644
 index fe2650a791f3b32141006f18a054a76423dd2fba..0000000000000000000000000000000000000000
@@ -1881,6 +1894,19 @@ zuIs+zEYJfL+zwAO-6uu}Mq8lo+yR!Uvpl9zT`4=4pXd(}2Hik!RAHr2gvsGgS6i=_
 zntAbRw{G?@p0KO+wzlfn0{rHd4rql5{bZQj)(A4!=9Dj`<4e(u{2r7ll+0_j-0<Ow
 u-d;LA?_LjYBxRXO0+&mBYuZ0gHCc|88Q94*NlRRdd9=B8d+`6~dH)a8y5Z#j
 
+diff --git a/flutter/windows/runner/service_control.h b/flutter/windows/runner/service_control.h
+index f670edafdcdd17ae9524cd5044a8939ea1adde97..5c2d4c9f1bdd873d6e962df02d81c174a2e980d0 100644
+--- a/flutter/windows/runner/service_control.h
++++ b/flutter/windows/runner/service_control.h
+@@ -208,7 +208,7 @@ inline std::optional<DWORD> HandleCommand(const wchar_t* command_line) {
+   LocalFree(args);
+   if (result != ERROR_SUCCESS) {
+     std::fwprintf(stderr,
+-                  L"RustDesk service control failed with Windows error %lu\n",
++                  L"Oinap Remote service control failed with Windows error %lu\n",
+                   result);
+   }
+   return result;
 diff --git a/libs/portable/build.rs b/libs/portable/build.rs
 index 74e7cc70e4c2c7df401c89c9cb3b9414b6e7f748..d3d476c244848c7457d7dc94ed126becc617ee15 100644
 --- a/libs/portable/build.rs

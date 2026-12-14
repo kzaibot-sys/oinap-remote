@@ -11,7 +11,7 @@
 //! - [`EXIT_SERVICE_DOWN`] 4: the station's IPC did not answer within [`DEADLINE_MS`], or
 //!   `--oinap-apply`'s stdin was not closed within it;
 //! - [`EXIT_REJECTED`] 5: the station answered but refused a value (`N`), or the ID did not stick;
-//! - [`EXIT_TAMPER`] 6: the process serving the IPC pipe is not LocalSystem in session 0. Nothing
+//! - [`EXIT_TAMPER`] 6: the process serving the IPC pipe is not LocalSystem. Nothing
 //!   secret was sent. stdout carries [`TAMPER_LINE`]; the agent reports a `tamper` event. Also
 //!   `--oinap-status` when its report carries `"tamper"` (the journal location).
 
@@ -37,9 +37,9 @@ pub struct Unavailable;
 
 /// The station's main IPC as the commands use it: one pipe, opened once.
 pub trait StationIpc {
-    /// Whether the process serving this pipe runs as LocalSystem in session 0 (Windows:
-    /// `GetNamedPipeServerProcessId`, that process's token user is the SYSTEM SID, and
-    /// `GetNamedPipeServerSessionId` is 0; [`pipe_server_trusted`]).
+    /// Whether the process serving this pipe runs as LocalSystem (Windows:
+    /// `GetNamedPipeServerProcessId`, then that process's token user is the SYSTEM SID;
+    /// [`pipe_server_trusted`]).
     /// `None` when it cannot be told: treated as not SYSTEM.
     fn server_is_system(&mut self) -> Option<bool>;
     fn id(&mut self) -> Result<String, Unavailable>;
@@ -168,8 +168,10 @@ fn read_within<R: Read + Send + 'static>(
 
 /// Whether the pipe's server may be sent a secret: its process runs as LocalSystem and in session
 /// 0 (services). Anything unknown is no.
-pub fn pipe_server_trusted(is_system: Option<bool>, session_id: Option<u32>) -> bool {
-    is_system == Some(true) && session_id == Some(0)
+pub fn pipe_server_trusted(is_system: Option<bool>, _session_id: Option<u32>) -> bool {
+    // The session is not part of the check: upstream launches `--server` as SYSTEM (winlogon token)
+    // in the active user session, never in session 0. A user cannot run as SYSTEM.
+    is_system == Some(true)
 }
 
 /// Why `--oinap-apply` stopped after the pipe was verified.
@@ -531,10 +533,10 @@ mod tests {
     }
 
     #[test]
-    fn pipe_server_must_be_system_in_session_0() {
+    fn pipe_server_must_be_system_in_any_session() {
         assert!(pipe_server_trusted(Some(true), Some(0)));
-        assert!(!pipe_server_trusted(Some(true), Some(1)));
-        assert!(!pipe_server_trusted(Some(true), None));
+        assert!(pipe_server_trusted(Some(true), Some(1)));
+        assert!(pipe_server_trusted(Some(true), None));
         assert!(!pipe_server_trusted(Some(false), Some(0)));
         assert!(!pipe_server_trusted(None, Some(0)));
     }

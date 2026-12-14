@@ -144,7 +144,9 @@ function Test-ExeIdentity {
     Assert-That ($info.FileDescription -eq 'Oinap Remote') 'exe version resource: FileDescription is Oinap Remote' "got '$($info.FileDescription)'"
     Assert-That ($info.OriginalFilename -eq 'OinapRemote.exe') 'exe version resource: OriginalFilename is OinapRemote.exe' "got '$($info.OriginalFilename)'"
     Assert-That ($info.InternalName -eq 'OinapRemote') 'exe version resource: InternalName is OinapRemote' "got '$($info.InternalName)'"
-    Assert-That ($info.FileVersion -eq $fileVersion) "exe version resource: FileVersion is $fileVersion" "got '$($info.FileVersion)'"
+    # Flutter writes the pubspec version string "1.5.5+0" (build number after the plus).
+    $plusVersion = "$($m.Groups[1].Value)+$($m.Groups[2].Value)"
+    Assert-That ($info.FileVersion -in @($fileVersion, $plusVersion)) "exe version resource: FileVersion is $fileVersion or $plusVersion" "got '$($info.FileVersion)'"
     $bytes = [System.IO.File]::ReadAllBytes($Exe)
     $text = [System.Text.Encoding]::GetEncoding('iso-8859-1').GetString($bytes)
     $wide = [System.Text.Encoding]::Unicode.GetString($bytes)
